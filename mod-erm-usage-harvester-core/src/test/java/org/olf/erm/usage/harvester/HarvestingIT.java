@@ -72,6 +72,7 @@ import org.folio.rest.persist.Criteria.Criteria;
 import org.folio.rest.persist.Criteria.Criterion;
 import org.folio.rest.persist.PostgresClient;
 import org.folio.rest.tools.utils.NetworkUtils;
+import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -108,6 +109,7 @@ public class HarvestingIT {
   private static final ListAppender LIST_APPENDER = new ListAppender("listAppender");
 
   private static String okapiUrl;
+  private static String restVerticleId;
 
   @ClassRule
   public static PostgresContainerRule pgContainerRule =
@@ -205,7 +207,7 @@ public class HarvestingIT {
 
     VERTX
         .deployVerticle(RestVerticle.class.getName(), new DeploymentOptions().setConfig(cfg))
-        .onComplete(context.asyncAssertSuccess());
+        .onComplete(context.asyncAssertSuccess(id -> restVerticleId = id));
   }
 
   @AfterClass
@@ -254,6 +256,16 @@ public class HarvestingIT {
             .willReturn(aResponse().withStatus(200).withBody(Json.encodePrettily(new Report()))));
 
     LIST_APPENDER.clear(); // reset ListAppender
+  }
+
+  @After
+  public void after(TestContext context) throws SchedulerException {
+    StdSchedulerFactory.getDefaultScheduler().clear();
+    try {
+      waitForLeftoverHarvest(context);
+    } finally {
+      undeployHarvestWorkers(context);
+    }
   }
 
   @Test
@@ -505,7 +517,7 @@ public class HarvestingIT {
         context,
         () ->
             WorkerVerticleITProviderLifecycle.CLOSED.get() > 0
-                && VERTX.deploymentIDs().size() <= 1
+                && isHarvestFinished()
                 && !isJobScheduled(new JobKey(providerId, TENANT_A)));
   }
 
@@ -553,7 +565,7 @@ public class HarvestingIT {
         context,
         () ->
             !baseRule.findAll(getRequestedFor(urlPathEqualTo(REPORTS_PATH))).isEmpty()
-                && VERTX.deploymentIDs().size() <= 1);
+                && isHarvestFinished());
   }
 
   private static void waitForHarvestToFinish(TestContext context) {
@@ -565,7 +577,17 @@ public class HarvestingIT {
    * could find no worker yet and treat a harvest that has not started as finished.
    */
   private static void waitForHarvestToFinish(TestContext context, long timeoutMillis) {
-    waitUntil(context, 1000, timeoutMillis, () -> VERTX.deploymentIDs().size() <= 1);
+    waitUntil(context, 1000, timeoutMillis, HarvestingIT::isHarvestFinished);
+  }
+
+  private static void waitForLeftoverHarvest(TestContext context) {
+    if (!isHarvestFinished()) {
+      waitUntil(context, HarvestingIT::isHarvestFinished);
+    }
+  }
+
+  private static boolean isHarvestFinished() {
+    return VERTX.deploymentIDs().size() <= 1;
   }
 
   private static void waitUntil(TestContext context, BooleanSupplier condition) {
@@ -589,6 +611,13 @@ public class HarvestingIT {
     } finally {
       VERTX.cancelTimer(timerId);
     }
+  }
+
+  private static void undeployHarvestWorkers(TestContext context) {
+    VERTX.deploymentIDs().stream()
+        .filter(id -> !id.equals(restVerticleId))
+        .forEach(
+            id -> VERTX.undeploy(id).otherwiseEmpty().onComplete(context.asyncAssertSuccess()));
   }
 
   private static void saveErrorHandling(ErrorHandling errorHandling) {
