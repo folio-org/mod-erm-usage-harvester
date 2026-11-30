@@ -102,7 +102,7 @@ class RegularRunWatchTest {
         new RegularRunWatch(
             () -> {
               if (checks.incrementAndGet() < 3) {
-                throw new SchedulerException("job store unavailable");
+                throw new IllegalStateException("job store unavailable");
               }
               return true;
             },
@@ -130,6 +130,16 @@ class RegularRunWatchTest {
     } finally {
       scheduler.shutdown();
     }
+  }
+
+  @Test
+  void testIsRegularRunRequestedIsFalseIfJobStoreFails() throws SchedulerException {
+    final Scheduler scheduler = TestSchedulers.newUnstartedScheduler();
+    scheduler.shutdown();
+
+    assertThat(RegularRunWatch.isRegularRunRequested(scheduler, TENANT, PROVIDER))
+        .as("... the failure is only logged, the run goes on")
+        .isFalse();
   }
 
   private static void sleep(final long millis) {

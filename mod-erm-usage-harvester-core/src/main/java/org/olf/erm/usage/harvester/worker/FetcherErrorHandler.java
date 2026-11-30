@@ -15,6 +15,7 @@ import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.olf.erm.usage.harvester.ClockProvider;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.QueueItem;
 import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;

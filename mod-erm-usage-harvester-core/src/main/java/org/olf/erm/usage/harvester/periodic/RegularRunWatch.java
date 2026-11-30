@@ -6,6 +6,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.slf4j.Logger;
@@ -13,18 +14,10 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Watches a running retry run and calls a callback once a regular run of the same provider is
- * requested, so that the retry run can give way to it.
- *
- * <p>The request may come in on any module instance, and only the Quartz job store is shared
- * between them. So the watch checks every {@link SchedulingUtil#CHECK_INTERVAL} whether the
- * provider's deferred start {@code start::<providerId>} exists. The checks run on one shared timer
- * thread, not on the Quartz thread of the run.
- *
- * <pre>{@code
- * try (var watch = RegularRunWatch.start(scheduler, tenantId, providerId, worker::cancel)) {
- *   await(worker.getFinished());
- * }
- * }</pre>
+ * requested, so that the retry run can give way to it. The request may come in on any module
+ * instance, and only the Quartz job store is shared between them. So the watch checks every {@link
+ * SchedulingUtil#CHECK_INTERVAL} whether the provider's deferred start {@code start::<providerId>}
+ * exists.
  */
 final class RegularRunWatch implements AutoCloseable {
 
@@ -37,12 +30,6 @@ final class RegularRunWatch implements AutoCloseable {
             thread.setDaemon(true);
             return thread;
           });
-
-  /** Checks whether a regular run was requested. */
-  @FunctionalInterface
-  interface Check {
-    boolean isRegularRunRequested() throws SchedulerException;
-  }
 
   private final AtomicBoolean requested = new AtomicBoolean();
   private volatile boolean closed;
@@ -69,37 +56,42 @@ final class RegularRunWatch implements AutoCloseable {
   /**
    * @return {@code true} if a regular run of the provider was requested, i.e. its deferred start
    *     exists
-   * @throws SchedulerException if the job store can't be read
    */
   static boolean isRegularRunRequested(
-      final Scheduler scheduler, final String tenantId, final String providerId)
-      throws SchedulerException {
-    return scheduler.checkExists(HarvestDeferredStartJob.startJobKey(tenantId, providerId));
+      final Scheduler scheduler, final String tenantId, final String providerId) {
+    try {
+      return scheduler.checkExists(HarvestDeferredStartJob.startJobKey(tenantId, providerId));
+    } catch (SchedulerException | RuntimeException e) {
+      LOGGER.warn(
+          "Can't check whether a regular run was requested, the run goes on: {}", e.getMessage());
+      return false;
+    }
   }
 
   /** Only used directly by tests, to pass a short interval and an own timer. */
   RegularRunWatch(
-      final Check check,
+      final BooleanSupplier isRequested,
       final Runnable onRequested,
       final Duration interval,
       final ScheduledExecutorService timer) {
     final var millis = interval.toMillis();
     this.checks =
         timer.scheduleWithFixedDelay(
-            () -> checkOnce(check, onRequested), millis, millis, TimeUnit.MILLISECONDS);
+            () -> checkOnce(isRequested, onRequested), millis, millis, TimeUnit.MILLISECONDS);
   }
 
   /** Runs one check; after a positive one, calls the callback and stops checking. */
-  private void checkOnce(final Check check, final Runnable onRequested) {
+  private void checkOnce(final BooleanSupplier isRequested, final Runnable onRequested) {
     if (closed || requested.get()) {
       return;
     }
+    // A task that throws is never run again, so a failing check must not escape
     try {
-      if (check.isRegularRunRequested() && requested.compareAndSet(false, true)) {
+      if (isRequested.getAsBoolean() && requested.compareAndSet(false, true)) {
         checks.cancel(false);
         onRequested.run();
       }
-    } catch (SchedulerException | RuntimeException e) {
+    } catch (RuntimeException e) {
       LOGGER.warn(
           "Can't check whether a regular run was requested, checking again: {}", e.getMessage());
     }
@@ -112,7 +104,7 @@ final class RegularRunWatch implements AutoCloseable {
     return requested.get();
   }
 
-  /** Stops checking. The callback isn't called afterwards. */
+  /** Stops checking. The callback isn't called afterward. */
   @Override
   public void close() {
     closed = true;

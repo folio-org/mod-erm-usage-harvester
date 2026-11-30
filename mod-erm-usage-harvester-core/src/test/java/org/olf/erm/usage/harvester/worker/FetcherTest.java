@@ -27,6 +27,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.QueueItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
 import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.InvalidReportException;

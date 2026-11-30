@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.QueueItem;
 import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 

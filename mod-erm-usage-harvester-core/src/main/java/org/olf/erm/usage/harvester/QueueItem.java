@@ -1,7 +1,7 @@
-package org.olf.erm.usage.harvester.worker;
+package org.olf.erm.usage.harvester;
 
 import java.util.List;
-import org.olf.erm.usage.harvester.FetchItem;
+
 import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 
@@ -37,14 +37,5 @@ public record QueueItem(FetchItem item, Attempts attempts) {
     return parked.stream()
         .map(p -> new QueueItem(p.item(), new Attempts(0, p.retryCount())))
         .toList();
-  }
-
-  /**
-   * @param item the fetch item
-   * @param throttleCount the throttle count; the retry count is 0
-   * @return the new queue item
-   */
-  static QueueItem of(final FetchItem item, final int throttleCount) {
-    return new QueueItem(item, new Attempts(throttleCount, 0));
   }
 }

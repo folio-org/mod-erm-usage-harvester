@@ -97,6 +97,7 @@ public class ExtCounterReportsClientImpl extends CounterReportsClient
         .forEach(
             reportName ->
                 futures.add(
+                    // (a) get the months of all the reports that are already stored in the db
                     getValidMonths(
                             provider.getId(),
                             reportName,
@@ -106,9 +107,13 @@ public class ExtCounterReportsClientImpl extends CounterReportsClient
                             maxFailedAttempts)
                         .compose(
                             list -> {
+                              // (b) create a list of all the months we might need to fetch reports
+                              // for
                               List<YearMonth> arrayList =
                                   DateUtil.getYearMonths(startMonth, endMonth);
+                              // (c) remove all the months we already have reports for from the list
                               arrayList.removeAll(list);
+                              // (d) turn each month into a "FetchItem"
                               arrayList.forEach(
                                   li ->
                                       fetchList.add(

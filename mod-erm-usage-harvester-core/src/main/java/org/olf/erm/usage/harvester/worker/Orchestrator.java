@@ -3,6 +3,7 @@ package org.olf.erm.usage.harvester.worker;
 import io.vertx.core.Future;
 import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
+import org.olf.erm.usage.harvester.QueueItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

@@ -16,7 +16,7 @@ import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClient;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingLoader;
-import org.olf.erm.usage.harvester.worker.QueueItem;
+import org.olf.erm.usage.harvester.QueueItem;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 import org.quartz.JobExecutionContext;
@@ -75,12 +75,14 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     } catch (NullPointerException e) {
       throw new JobExecutionException(e);
     }
+
     // A non-empty list of retry items means we'll do a retry run, otherwise we'll do a regular run
     final List<ParkedItem> retryItems;
     if (isRetryRun()) {
-      if (isRegularRunRequested(scheduler, tenantId, providerId)) {
+      if (RegularRunWatch.isRegularRunRequested(scheduler, tenantId, providerId)) {
         throw new JobExecutionException(CANCELLED_MESSAGE);
       }
+
       retryItems = getRetryItems();
     } else {
       retryItems = List.of();
@@ -108,26 +110,12 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       if (watch != null) {
         watch.close();
       }
-      // A cancelled retry run parks nothing: the regular run that follows covers its months
+
+      // A canceled retry run parks nothing: the regular run that follows covers its months
       if (watch == null || !watch.wasRequested()) {
         SchedulingUtil.scheduleRetryJob(
             scheduler, tenantId, providerId, workerVerticle.getParked());
       }
-    }
-  }
-
-  /**
-   * @return {@code true} if a regular run of the provider was requested; if that can't be checked,
-   *     the run goes on
-   */
-  private static boolean isRegularRunRequested(
-      final Scheduler scheduler, final String tenantId, final String providerId) {
-    try {
-      return RegularRunWatch.isRegularRunRequested(scheduler, tenantId, providerId);
-    } catch (SchedulerException | RuntimeException e) {
-      LOGGER.warn(
-          "Can't check whether a regular run was requested, the run goes on: {}", e.getMessage());
-      return false;
     }
   }
 
