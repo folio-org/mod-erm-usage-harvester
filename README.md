@@ -137,14 +137,15 @@ An error handling strategy can answer a failed fetch with `RetryLater` (see
 [ErrorHandlingResult](mod-erm-usage-harvester-spi/src/main/java/org/olf/erm/usage/harvester/endpoints/ErrorHandlingResult.java)),
 e.g. when a provider asks to try again later. The default strategy doesn't do this yet.
 
-* The run doesn't wait for the retry. It parks the items and, when it has ended, hands them to a
-  Quartz job `retry::<providerId>` in the tenant's group. One job per provider collects all parked
-  items. It fires when the earliest items are due, taking all items due within 15 minutes of them,
-  so no item is retried before it is due.
-* When it fires, it starts a _retry run_ of the provider, which fetches only those items. Items
-  that aren't due yet are parked again. A retry run is recorded in the job history like any other
-  run of the provider. Retries that are used up aren't counted as failed attempts until the
-  strategy gives up.
+* The run doesn't wait for the retry. It parks the items and, when it has ended, hands all of them
+  to one Quartz job `retry::<providerId>` in the tenant's group. The job fires once, when the last
+  of the items is due, so no item is retried before it is due.
+* When it fires, it starts a _retry run_ of the provider, which fetches only those items. If the
+  provider is busy then (a run is in progress or pending), the items are dropped: that run fetches
+  their months anyway. A retry run is recorded in the job history like any other run of the
+  provider. Retries aren't counted as failed attempts until the strategy gives up.
+* Each item carries a retry count, which the strategy gets with every error (`Attempts`). It is
+  separate from the throttle count for "too many requests", which starts at 0 in every run.
 * A regular run (`/start`, `/start/{id}` or periodic harvesting) always takes precedence: it
   deletes the provider's waiting retry job (its months are in the regular run's fetch list anyway),
   and a retry run in progress cancels itself within a few seconds. Its job is recorded as failed

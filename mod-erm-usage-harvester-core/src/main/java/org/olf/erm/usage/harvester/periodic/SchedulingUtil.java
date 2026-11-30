@@ -14,8 +14,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.folio.rest.jaxrs.model.PeriodicConfig;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
@@ -27,6 +29,7 @@ import org.quartz.JobDetail;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
+import org.quartz.SimpleScheduleBuilder;
 import org.quartz.Trigger;
 import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
@@ -42,10 +45,19 @@ public class SchedulingUtil {
   public static final String PERIODIC_JOB_KEY = "periodic";
 
   /**
-   * How often a job that waits for a provider checks whether its run has ended: the retry job, the
-   * deferred start, and a retry run checking for a requested regular run.
+   * How often a job that waits for a provider checks whether its run has ended: the deferred start,
+   * and a retry run checking for a requested regular run.
    */
   static final Duration CHECK_INTERVAL = Duration.ofSeconds(5);
+
+  /**
+   * The earliest a retry job fires after it was scheduled. The run that parked the items still
+   * holds the provider's key while it schedules the retry job, and releases it right after; the
+   * delay makes sure the retry run doesn't find the key taken by that run.
+   */
+  static final Duration MIN_RETRY_DELAY = Duration.ofSeconds(5);
+
+  private static final String RETRY_KEY_PREFIX = "retry::";
 
   private static JobDetail createJobDetail(
       Class<? extends Job> jobClass, JobKey jobKey, String providerId) {
@@ -92,8 +104,8 @@ public class SchedulingUtil {
       throw new SchedulerException(
           "A job for provider with id '" + providerId + "' is already scheduled/running");
     }
-    new RetryScheduler(scheduler, tenantId, providerId).deleteRetryJob();
-    if (RetryScheduler.isRetryRun(scheduler.getJobDetail(new JobKey(providerId, tenantId)))) {
+    deleteRetryJob(scheduler, tenantId, providerId);
+    if (isRetryRun(scheduler.getJobDetail(new JobKey(providerId, tenantId)))) {
       HarvestDeferredStartJob.schedule(scheduler, tenantId, providerId);
       return;
     }
@@ -138,6 +150,155 @@ public class SchedulingUtil {
   }
 
   /**
+   * Schedules the provider's retry job {@code retry::<providerId>} with all items a run has parked.
+   * It fires once, when the last of the items is due (but not before {@link #MIN_RETRY_DELAY}), and
+   * then starts a retry run with all of them (see {@link HarvestRetryTriggerJob}). The retry job
+   * only triggers and never harvests itself.
+   *
+   * <p>At most one retry job exists per provider. When a run ends, there is normally none: a
+   * regular start deletes it, and a retry job that fires deletes itself. If one exists anyway, it
+   * is replaced.
+   *
+   * <p>Never throws: a failure is logged, so that it doesn't hide the outcome of the run. Items
+   * that can't be scheduled are lost; the next regular run fetches them.
+   *
+   * @param scheduler the Quartz scheduler
+   * @param tenantId the tenant ID, used as the job group
+   * @param providerId the ID of the usage data provider
+   * @param items the parked items; nothing is scheduled if empty
+   */
+  static void scheduleRetryJob(
+      Scheduler scheduler, String tenantId, String providerId, List<ParkedItem> items) {
+    if (items.isEmpty()) {
+      return;
+    }
+
+    try {
+      final var jobKey = retryJobKey(tenantId, providerId);
+      if (scheduler.checkExists(jobKey)) {
+        LOGGER.warn(
+            "Tenant: {}, Provider: {}, replacing an existing retry job", tenantId, providerId);
+      }
+      final var fireAt = retryAt(items, Instant.now());
+      final var jobDetail =
+          JobBuilder.newJob(HarvestRetryTriggerJob.class)
+              .withIdentity(jobKey)
+              .usingJobData(DATAKEY_TENANT, tenantId)
+              .usingJobData(DATAKEY_PROVIDER_ID, providerId)
+              .usingJobData(DATAKEY_RETRY_ITEMS, RetryItemsCodec.encode(items))
+              .build();
+      final var trigger =
+          TriggerBuilder.newTrigger()
+              .withIdentity(jobKey.getName(), jobKey.getGroup())
+              .forJob(jobKey)
+              .startAt(Date.from(fireAt))
+              .withSchedule(
+                  SimpleScheduleBuilder.simpleSchedule().withMisfireHandlingInstructionFireNow())
+              .build();
+      scheduler.scheduleJob(jobDetail, Set.of(trigger), true);
+      LOGGER.info(
+          "Tenant: {}, Provider: {}, parked {} item(s), retry at {}",
+          tenantId,
+          providerId,
+          items.size(),
+          fireAt);
+    } catch (SchedulerException | RuntimeException e) {
+      LOGGER.error(
+          "Tenant: {}, Provider: {}, failed to park {} item(s)",
+          tenantId,
+          providerId,
+          items.size(),
+          e);
+    }
+  }
+
+  /**
+   * @param items the parked items, not empty
+   * @param now the current time
+   * @return when the retry job fires: when the last item is due, but not before {@link
+   *     #MIN_RETRY_DELAY} from now
+   */
+  static Instant retryAt(List<ParkedItem> items, Instant now) {
+    final var earliest = now.plus(MIN_RETRY_DELAY);
+    return items.stream()
+        .map(ParkedItem::dueAt)
+        .filter(earliest::isBefore)
+        .max(Comparator.naturalOrder())
+        .orElse(earliest);
+  }
+
+  /**
+   * Deletes the provider's retry job, if there is one, because a regular run was requested. Its
+   * items are dropped: the regular run's fetch list covers them, and they aren't counted.
+   *
+   * @throws SchedulerException if the job can't be read or deleted
+   */
+  static void deleteRetryJob(Scheduler scheduler, String tenantId, String providerId)
+      throws SchedulerException {
+    final var jobKey = retryJobKey(tenantId, providerId);
+    final var retryJob = scheduler.getJobDetail(jobKey);
+    if (retryJob == null) {
+      return;
+    }
+
+    scheduler.deleteJob(jobKey);
+    LOGGER.info(
+        "Tenant: {}, Provider: {}, regular run requested, dropped {} pending retry item(s)",
+        tenantId,
+        providerId,
+        countRetryItems(retryJob));
+  }
+
+  /**
+   * Deletes all retry jobs of the tenant, e.g. when the tenant is disabled.
+   *
+   * @throws SchedulerException if the jobs can't be read or deleted
+   */
+  static void deleteRetryJobs(Scheduler scheduler, String tenantId) throws SchedulerException {
+    final List<JobKey> retryJobKeys =
+        scheduler.getJobKeys(jobGroupEquals(tenantId)).stream()
+            .filter(SchedulingUtil::isRetryJobKey)
+            .toList();
+    if (!retryJobKeys.isEmpty()) {
+      scheduler.deleteJobs(retryJobKeys);
+      LOGGER.info("Tenant: {}, deleted {} retry job(s)", tenantId, retryJobKeys.size());
+    }
+  }
+
+  /**
+   * @return the key of the provider's retry job
+   */
+  static JobKey retryJobKey(String tenantId, String providerId) {
+    return new JobKey(RETRY_KEY_PREFIX + providerId, tenantId);
+  }
+
+  /**
+   * @return {@code true} if the key is the key of a retry job
+   */
+  static boolean isRetryJobKey(JobKey jobKey) {
+    return jobKey.getName().startsWith(RETRY_KEY_PREFIX);
+  }
+
+  /**
+   * @return {@code true} if the job is a provider job of a retry run, i.e. it carries retry items
+   */
+  static boolean isRetryRun(JobDetail jobDetail) {
+    return jobDetail != null && jobDetail.getJobDataMap().containsKey(DATAKEY_RETRY_ITEMS);
+  }
+
+  /**
+   * @return the number of items of the retry job, or "?" if they can't be decoded
+   */
+  private static String countRetryItems(JobDetail retryJob) {
+    try {
+      return String.valueOf(
+          RetryItemsCodec.decode(retryJob.getJobDataMap().getString(DATAKEY_RETRY_ITEMS)).size());
+    } catch (IllegalArgumentException e) {
+      return "?";
+    }
+  }
+
+  /**
    * Schedules a one-time {@link HarvestTenantJob} that harvests all active providers of a tenant.
    * Returns right after registering the job; it doesn't wait for the run.
    *
@@ -175,8 +336,8 @@ public class SchedulingUtil {
       throws SchedulerException {
     for (JobKey jobKey : scheduler.getJobKeys(jobGroupEquals(tenantId))) {
       if (!PERIODIC_JOB_KEY.equals(jobKey.getName())
-          && !RetryScheduler.isRetryJobKey(jobKey)
-          && !RetryScheduler.isRetryRun(scheduler.getJobDetail(jobKey))) {
+          && !isRetryJobKey(jobKey)
+          && !isRetryRun(scheduler.getJobDetail(jobKey))) {
         return true;
       }
     }
@@ -269,7 +430,7 @@ public class SchedulingUtil {
   public static void deleteAllJobs(Scheduler scheduler, String tenantId) {
     deleteJob(scheduler, tenantId);
     try {
-      RetryScheduler.deleteRetryJobs(scheduler, tenantId);
+      deleteRetryJobs(scheduler, tenantId);
       HarvestDeferredStartJob.deleteDeferredStarts(scheduler, tenantId);
     } catch (SchedulerException e) {
       LOGGER.error(

@@ -319,11 +319,11 @@ public class SchedulingUtilTest {
   }
 
   private static void park(String providerId) {
-    new RetryScheduler(defaultScheduler, TENANT, providerId).park(parkedItems());
+    SchedulingUtil.scheduleRetryJob(defaultScheduler, TENANT, providerId, parkedItems());
   }
 
   private static boolean retryJobExists(String providerId) throws SchedulerException {
-    return defaultScheduler.checkExists(RetryScheduler.retryJobKey(TENANT, providerId));
+    return defaultScheduler.checkExists(SchedulingUtil.retryJobKey(TENANT, providerId));
   }
 
   @Test

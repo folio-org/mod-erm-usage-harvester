@@ -8,7 +8,6 @@ import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -55,9 +54,9 @@ public class HarvestProviderJob extends AbstractHarvestJob {
    * <p>Blocking is intended: while the job runs, its {@code JobKey(providerId, tenantId)} exists,
    * so no second run of the same provider can start.
    *
-   * <p>If the job carries retry items, it is a retry run: it harvests only those of the items that
-   * are due, and parks the others again. Items the run parks are handed to the {@link
-   * RetryScheduler} when it is over, whether it succeeded or failed.
+   * <p>If the job carries retry items, it is a retry run: it harvests only those items. Items the
+   * run parks are handed to {@link SchedulingUtil#scheduleRetryJob} when it is over, whether it
+   * succeeded or failed.
    *
    * <p>A retry run gives way to a regular run: it checks every {@link
    * SchedulingUtil#CHECK_INTERVAL} whether one was requested, and then cancels itself. It fails
@@ -80,22 +79,13 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     } catch (NullPointerException e) {
       throw new JobExecutionException(e);
     }
-    final var retryScheduler = new RetryScheduler(scheduler, tenantId, providerId);
-
     // A non-empty list of retry items means we'll do a retry run, otherwise we'll do a regular run
     final List<ParkedItem> retryItems;
     if (isRetryRun()) {
       if (shouldCancel(() -> isRegularRunRequested(scheduler, tenantId, providerId))) {
         throw new JobExecutionException(CANCELLED_MESSAGE);
       }
-      retryItems = retryScheduler.getDueAndParkRest(getRetryItems(), Instant.now());
-      if (retryItems.isEmpty()) {
-        LOGGER.info(
-            "Tenant: {}, Provider: {}, no retry item is due yet, nothing to harvest",
-            tenantId,
-            providerId);
-        return;
-      }
+      retryItems = getRetryItems();
     } else {
       retryItems = List.of();
     }
@@ -125,7 +115,8 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       }
     } finally {
       if (!cancelled.get()) {
-        retryScheduler.park(workerVerticle.getParked());
+        SchedulingUtil.scheduleRetryJob(
+            scheduler, tenantId, providerId, workerVerticle.getParked());
       }
     }
   }
@@ -145,7 +136,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
   }
 
   /**
-   * @param retryItems the due items of a retry run; empty for a regular run
+   * @param retryItems the items of a retry run; empty for a regular run
    */
   private static WorkerVerticle createWorkerVerticle(
       final ExtCounterReportsClient counterReportsClient,

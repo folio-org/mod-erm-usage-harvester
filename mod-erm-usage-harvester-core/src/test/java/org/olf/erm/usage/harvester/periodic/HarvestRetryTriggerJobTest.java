@@ -20,7 +20,7 @@ class HarvestRetryTriggerJobTest {
       "{\"version\":1,\"items\":[{\"reportType\":\"TR\",\"begin\":\"2025-01-01\","
           + "\"end\":\"2025-01-31\",\"retryCount\":1,\"dueAt\":\"2025-02-01T10:30:00Z\"}]}";
   private static final JobKey PROVIDER_JOB_KEY = new JobKey(PROVIDER, TENANT);
-  private static final JobKey RETRY_JOB_KEY = RetryScheduler.retryJobKey(TENANT, PROVIDER);
+  private static final JobKey RETRY_JOB_KEY = SchedulingUtil.retryJobKey(TENANT, PROVIDER);
 
   private Scheduler scheduler;
 
@@ -43,7 +43,8 @@ class HarvestRetryTriggerJobTest {
   }
 
   private void park() {
-    new RetryScheduler(scheduler, TENANT, PROVIDER).park(RetryItemsCodec.decode(RETRY_ITEMS_ONE));
+    SchedulingUtil.scheduleRetryJob(
+        scheduler, TENANT, PROVIDER, RetryItemsCodec.decode(RETRY_ITEMS_ONE));
   }
 
   @Test
@@ -62,7 +63,7 @@ class HarvestRetryTriggerJobTest {
   }
 
   @Test
-  void testWaitsWhileProviderRunIsInProgress() throws SchedulerException {
+  void testDropsItemsWhileProviderRunIsInProgress() throws SchedulerException {
     SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
     park();
 
@@ -72,8 +73,8 @@ class HarvestRetryTriggerJobTest {
         .as("... the run in progress is left as it is")
         .doesNotContainKey(DATAKEY_RETRY_ITEMS);
     assertThat(scheduler.checkExists(RETRY_JOB_KEY))
-        .as("... the retry job fires again later")
-        .isTrue();
+        .as("... the items are dropped, the run in progress fetches their months")
+        .isFalse();
   }
 
   @Test
