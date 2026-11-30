@@ -6,7 +6,6 @@ import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.GiveUpSl
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryNow;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.Throttle;
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import java.time.Clock;
 import java.time.Duration;

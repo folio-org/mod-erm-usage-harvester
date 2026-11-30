@@ -2,7 +2,6 @@ package org.olf.erm.usage.harvester.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.olf.erm.usage.harvester.worker.Fetcher.collapse;
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import com.google.common.io.Resources;
 import io.vertx.core.Future;
@@ -107,17 +106,17 @@ class FetcherTest {
   }
 
   @Test
-  void testLoadInitialItemsOfRetryRun() {
-    final var retryItems =
+  void testLoadGivenInitialItems() {
+    final var initialItems =
         List.of(QueueItem.of(FETCH_LIST.getFirst(), 1), QueueItem.of(FETCH_LIST.get(1), 3));
     // a fetch list request would fail
-    final var fetcher = configureFetcher(new TestCounterReportsClient(null), null, retryItems);
+    final var fetcher = configureFetcher(new TestCounterReportsClient(null), null, initialItems);
 
     final var receivedFuture = fetcher.loadInitialItems();
     assertThat(receivedFuture.succeeded()).as("... the fetch list was not requested").isTrue();
     assertThat(receivedFuture.result())
-        .as("... the retry items, with their retry counts")
-        .containsExactlyElementsOf(retryItems);
+        .as("... the given items, with their attempts")
+        .containsExactlyElementsOf(initialItems);
   }
 
   @Test

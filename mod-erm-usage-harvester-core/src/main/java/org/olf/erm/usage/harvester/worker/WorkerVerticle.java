@@ -2,7 +2,6 @@ package org.olf.erm.usage.harvester.worker;
 
 import static org.olf.erm.usage.harvester.ExceptionUtil.getMessageOrToString;
 import static org.olf.erm.usage.harvester.worker.WorkerController.DefaultWorkerController;
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import io.vertx.core.AbstractVerticle;
 import io.vertx.core.Future;
@@ -27,8 +26,9 @@ import org.slf4j.LoggerFactory;
  * specified usage data provider. It manages the lifecycle of the fetching and uploading process,
  * including handling failures, managing concurrency, and updating the usage data provider's state.
  *
- * <p>A <em>regular run</em> starts with the provider's fetch list. A <em>retry run</em> starts with
- * the given retry items instead, i.e. items an earlier run has parked (see {@link #getParked()}).
+ * <p>A run starts with the provider's fetch list, or with the given initial items instead. Items
+ * the strategy wants to retry later are parked and handed over when the run is over (see {@link
+ * #getParked()}).
  */
 public class WorkerVerticle extends AbstractVerticle {
 
@@ -46,7 +46,7 @@ public class WorkerVerticle extends AbstractVerticle {
 
   private final LoggerContext logCtx;
 
-  private final List<ParkedItem> retryItems;
+  private final List<QueueItem> initialItems;
 
   /**
    * Written in start() on the Vert.x context, read by getParked() and cancel() on the Quartz
@@ -86,9 +86,8 @@ public class WorkerVerticle extends AbstractVerticle {
   }
 
   /**
-   * Creates a new instance of WorkerVerticle for a retry run: it starts with the given retry items,
-   * each with its retry count, instead of the provider's fetch list. The items are used as given,
-   * the caller has to make sure they are due.
+   * Creates a new instance of WorkerVerticle that starts with the given items instead of the
+   * provider's fetch list. The items are used as given.
    *
    * @param counterReportsClient the client to retrieve counter reports
    * @param usageDataProvidersClient the client to update the usage data providers state
@@ -97,7 +96,8 @@ public class WorkerVerticle extends AbstractVerticle {
    * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
    *     parallel
    * @param errorHandlingLoader loads the error handling settings of the run
-   * @param retryItems the items to retry; an empty list starts a regular run
+   * @param initialItems the items to start with; if empty, the run starts with the provider's fetch
+   *     list
    */
   public WorkerVerticle(
       final ExtCounterReportsClient counterReportsClient,
@@ -106,13 +106,13 @@ public class WorkerVerticle extends AbstractVerticle {
       final UsageDataProvider usageDataProvider,
       final int initialConcurrency,
       final ErrorHandlingLoader errorHandlingLoader,
-      final List<ParkedItem> retryItems) {
+      final List<QueueItem> initialItems) {
     this.counterReportsClient = counterReportsClient;
     this.usageDataProvidersClient = usageDataProvidersClient;
     this.usageDataProvider = usageDataProvider;
     this.initialConcurrency = initialConcurrency;
     this.errorHandlingLoader = errorHandlingLoader;
-    this.retryItems = List.copyOf(retryItems);
+    this.initialItems = List.copyOf(initialItems);
 
     this.logCtx = new LoggerContext(tenantId, usageDataProvider.getLabel());
   }
@@ -163,7 +163,7 @@ public class WorkerVerticle extends AbstractVerticle {
             logCtx,
             FetcherErrorHandler.create(logCtx, controller, strategy),
             settings.maxFailedAttempts(),
-            QueueItem.fromParked(retryItems));
+            initialItems);
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
 
     return new Orchestrator(fetcher, uploader, controller, logCtx);

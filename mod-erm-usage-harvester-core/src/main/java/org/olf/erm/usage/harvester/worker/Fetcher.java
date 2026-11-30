@@ -1,7 +1,5 @@
 package org.olf.erm.usage.harvester.worker;
 
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
-
 import io.vertx.core.Future;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -18,8 +16,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Fetches reports from a usage data provider: determines which reports still need to be fetched (in
- * a retry run its retry items, otherwise the provider's fetch list, combining months into fewer
+ * Fetches reports from a usage data provider: determines which reports still need to be fetched
+ * (the given initial items, otherwise the provider's fetch list, combining months into fewer
  * requests where possible), and fetches them via the provider's service endpoint. Failed fetches
  * are passed to a {@link FetcherErrorHandler}.
  */
@@ -51,8 +49,8 @@ final class Fetcher {
    * @param errorHandler the fetcher error handler taking care of error handling
    * @param maxFailedAttempts months whose failed report has reached this number of failed attempts
    *     are left out of the fetch list
-   * @param initialItems the items a retry run starts with, each carrying its retry count; empty for
-   *     a regular run, which starts with the provider's fetch list
+   * @param initialItems the items the run starts with, each with its attempts; if empty, the run
+   *     starts with the provider's fetch list
    */
   Fetcher(
       final ExtCounterReportsClient counterReportsClient,
@@ -72,14 +70,14 @@ final class Fetcher {
   }
 
   /**
-   * Determines the items the run starts with: the retry items of a retry run, or the provider's
-   * fetch list with no attempts yet.
+   * Determines the items the run starts with: the given initial items, or, if there are none, the
+   * provider's fetch list with no attempts yet.
    *
    * @return a future list of the initial queue items
    */
   Future<List<QueueItem>> loadInitialItems() {
     if (!initialItems.isEmpty()) {
-      LOGGER.info(logCtx.createMsg("Retry run with {} items", initialItems.size()));
+      LOGGER.info(logCtx.createMsg("Starting with {} given item(s)", initialItems.size()));
       return Future.succeededFuture(initialItems);
     }
 

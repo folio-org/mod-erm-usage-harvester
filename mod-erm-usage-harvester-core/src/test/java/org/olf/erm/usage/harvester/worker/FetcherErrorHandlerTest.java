@@ -2,7 +2,6 @@ package org.olf.erm.usage.harvester.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.olf.erm.usage.harvester.worker.TestWorkerController.ParkCall;
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import com.google.common.io.Resources;
 import io.vertx.core.json.Json;

@@ -1,7 +1,6 @@
 package org.olf.erm.usage.harvester.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import com.google.common.io.Resources;
 import io.vertx.core.Future;
@@ -128,18 +127,18 @@ class OrchestratorTest {
   }
 
   @Test
-  void testStartWithInitialItemsKeepsRetryCount() {
+  void testStartWithInitialItemsKeepsAttempts() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var retryItems = List.of(new QueueItem(FETCH_LIST.getFirst(), new Attempts(0, 2)));
-    final var fetcher = configureFetcher(counterReportsClient, retryItems);
+    final var initialItems = List.of(new QueueItem(FETCH_LIST.getFirst(), new Attempts(0, 2)));
+    final var fetcher = configureFetcher(counterReportsClient, initialItems);
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
     final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
 
     orchestrator.startHarvesting();
 
     assertThat(controller.queueItems)
-        .as("... the initial items are queued with their retry count")
-        .containsExactlyElementsOf(retryItems);
+        .as("... the initial items are queued with their attempts")
+        .containsExactlyElementsOf(initialItems);
     assertThat(controller.startQueueWithWasCalled).as("... the queue was started").isTrue();
     assertThat(counterReportsClient.fetchListCalls())
         .as("... the fetch list was not loaded")

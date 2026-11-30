@@ -1,7 +1,5 @@
 package org.olf.erm.usage.harvester.worker;
 
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
-
 import io.vertx.core.Future;
 import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;

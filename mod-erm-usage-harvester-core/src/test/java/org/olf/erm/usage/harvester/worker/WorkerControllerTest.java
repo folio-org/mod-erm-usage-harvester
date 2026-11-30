@@ -3,7 +3,6 @@ package org.olf.erm.usage.harvester.worker;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.olf.erm.usage.harvester.worker.WorkerController.DefaultWorkerController;
-import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import io.vertx.core.Context;
 import io.vertx.core.Future;

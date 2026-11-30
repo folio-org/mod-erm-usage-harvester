@@ -10,7 +10,6 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.ext.web.client.HttpResponse;
-import java.time.Instant;
 import java.time.YearMonth;
 import java.util.Date;
 import java.util.List;
@@ -27,12 +26,12 @@ import org.junit.jupiter.api.Test;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClient;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderAbort;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderLifecycle;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingDefaults;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingLoader;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingSettings;
-import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 
 /** Test class for {@link WorkerVerticle} */
 class WorkerVerticleTest {
@@ -238,11 +237,11 @@ class WorkerVerticleTest {
   }
 
   @Test
-  void testRetryRunStartsWithRetryItemsInsteadOfFetchList() throws Exception {
-    final var retryItems =
+  void testStartsWithInitialItemsInsteadOfFetchList() throws Exception {
+    final var initialItems =
         List.of(
-            new ParkedItem(new FetchItem("TR", "2025-01-01", "2025-01-31"), 1, Instant.now(), "r"),
-            new ParkedItem(new FetchItem("DR", "2025-02-01", "2025-02-28"), 2, Instant.now(), "r"));
+            new QueueItem(new FetchItem("TR", "2025-01-01", "2025-01-31"), new Attempts(0, 1)),
+            new QueueItem(new FetchItem("DR", "2025-02-01", "2025-02-28"), new Attempts(0, 2)));
     final var usageDataProvidersClient = new UsageDataProvidersClientStub(false);
     final var counterReportsClient =
         new CounterReportsClientStub(
@@ -259,14 +258,14 @@ class WorkerVerticleTest {
               errorHandlingLoads.incrementAndGet();
               return Future.succeededFuture(ErrorHandlingSettings.of(new ErrorHandling()));
             },
-            retryItems);
+            initialItems);
 
     final String deploymentId = deploy(workerVerticle).await();
     workerVerticle.getFinished().await();
 
     assertThat(WorkerVerticleITProviderLifecycle.FETCHED)
-        .as("... exactly the retry items were fetched")
-        .containsExactlyInAnyOrderElementsOf(retryItems.stream().map(ParkedItem::item).toList());
+        .as("... exactly the initial items were fetched")
+        .containsExactlyInAnyOrderElementsOf(initialItems.stream().map(QueueItem::item).toList());
     assertThat(counterReportsClient.fetchListRequests.get())
         .as("... the fetch list was not loaded")
         .isZero();
@@ -274,7 +273,7 @@ class WorkerVerticleTest {
         .as("... the error handling settings are loaded before the run starts")
         .isEqualTo(1);
     assertThat(usageDataProvidersClient.harvestingDateUpdates.get())
-        .as("... a retry run is a harvest, too")
+        .as("... a run with initial items is a harvest, too")
         .isEqualTo(1);
     assertThat(vertx.deploymentIDs()).doesNotContain(deploymentId);
     assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
@@ -282,11 +281,12 @@ class WorkerVerticleTest {
   }
 
   @Test
-  void testRetryItemsMustNotBeNull() {
-    assertThatThrownBy(() -> createRetryVerticle(null)).isInstanceOf(NullPointerException.class);
+  void testInitialItemsMustNotBeNull() {
+    assertThatThrownBy(() -> createVerticleWithInitialItems(null))
+        .isInstanceOf(NullPointerException.class);
   }
 
-  private WorkerVerticle createRetryVerticle(final List<ParkedItem> retryItems) {
+  private WorkerVerticle createVerticleWithInitialItems(final List<QueueItem> initialItems) {
     return new WorkerVerticle(
         new CounterReportsClientStub(Future.succeededFuture(List.of())),
         new UsageDataProvidersClientStub(false),
@@ -294,7 +294,7 @@ class WorkerVerticleTest {
         usageDataProvider,
         1,
         loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
-        retryItems);
+        initialItems);
   }
 
   @Test

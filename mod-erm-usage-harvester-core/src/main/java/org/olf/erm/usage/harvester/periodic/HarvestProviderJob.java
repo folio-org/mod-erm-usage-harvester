@@ -20,6 +20,7 @@ import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClient;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingLoader;
+import org.olf.erm.usage.harvester.worker.QueueItem;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 import org.quartz.JobExecutionContext;
@@ -136,7 +137,8 @@ public class HarvestProviderJob extends AbstractHarvestJob {
   }
 
   /**
-   * @param retryItems the items of a retry run; empty for a regular run
+   * @param retryItems the items of a retry run; empty for a regular run, which starts with the
+   *     provider's fetch list
    */
   private static WorkerVerticle createWorkerVerticle(
       final ExtCounterReportsClient counterReportsClient,
@@ -151,7 +153,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
         usageDataProvider,
         INITIAL_CONCURRENCY,
         ErrorHandlingLoader.forTenant(tenantId),
-        retryItems);
+        QueueItem.fromParked(retryItems));
   }
 
   /** Checks whether a run should be cancelled. */
