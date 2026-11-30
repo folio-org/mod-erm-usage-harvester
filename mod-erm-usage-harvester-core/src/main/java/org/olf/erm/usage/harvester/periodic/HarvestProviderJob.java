@@ -7,12 +7,8 @@ import io.vertx.core.Context;
 import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.WebClientProvider;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
@@ -59,10 +55,9 @@ public class HarvestProviderJob extends AbstractHarvestJob {
    * run parks are handed to {@link SchedulingUtil#scheduleRetryJob} when it is over, whether it
    * succeeded or failed.
    *
-   * <p>A retry run gives way to a regular run: it checks every {@link
-   * SchedulingUtil#CHECK_INTERVAL} whether one was requested, and then cancels itself. It fails
-   * with {@link #CANCELLED_MESSAGE} and parks nothing, the regular run that follows covers all its
-   * months. Regular runs are never cancelled.
+   * <p>A retry run gives way to a regular run: a {@link RegularRunWatch} cancels it once one was
+   * requested. It fails with {@link #CANCELLED_MESSAGE} and parks nothing, the regular run that
+   * follows covers all its months. Regular runs are never cancelled.
    */
   @Override
   public void execute(final JobExecutionContext context) throws JobExecutionException {
@@ -83,7 +78,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     // A non-empty list of retry items means we'll do a retry run, otherwise we'll do a regular run
     final List<ParkedItem> retryItems;
     if (isRetryRun()) {
-      if (shouldCancel(() -> isRegularRunRequested(scheduler, tenantId, providerId))) {
+      if (isRegularRunRequested(scheduler, tenantId, providerId)) {
         throw new JobExecutionException(CANCELLED_MESSAGE);
       }
       retryItems = getRetryItems();
@@ -98,34 +93,42 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     final var workerVerticle =
         createWorkerVerticle(crClient, providersClient, tenantId, provider, retryItems);
 
-    final var cancelled = new AtomicBoolean();
+    RegularRunWatch watch = null;
     try {
       await(
           vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER)));
       if (isRetryRun()) {
-        awaitOrCancel(
-            workerVerticle.getFinished(),
-            SchedulingUtil.CHECK_INTERVAL,
-            () -> isRegularRunRequested(scheduler, tenantId, providerId),
-            () -> {
-              cancelled.set(true);
-              workerVerticle.cancel(CANCELLED_MESSAGE);
-            });
-      } else {
-        await(workerVerticle.getFinished());
+        // A retry run gives way to a regular run
+        watch =
+            RegularRunWatch.start(
+                scheduler, tenantId, providerId, () -> workerVerticle.cancel(CANCELLED_MESSAGE));
       }
+      await(workerVerticle.getFinished());
     } finally {
-      if (!cancelled.get()) {
+      if (watch != null) {
+        watch.close();
+      }
+      // A cancelled retry run parks nothing: the regular run that follows covers its months
+      if (watch == null || !watch.wasRequested()) {
         SchedulingUtil.scheduleRetryJob(
             scheduler, tenantId, providerId, workerVerticle.getParked());
       }
     }
   }
 
+  /**
+   * @return {@code true} if a regular run of the provider was requested; if that can't be checked,
+   *     the run goes on
+   */
   private static boolean isRegularRunRequested(
-      final Scheduler scheduler, final String tenantId, final String providerId)
-      throws SchedulerException {
-    return scheduler.checkExists(HarvestDeferredStartJob.startJobKey(tenantId, providerId));
+      final Scheduler scheduler, final String tenantId, final String providerId) {
+    try {
+      return RegularRunWatch.isRegularRunRequested(scheduler, tenantId, providerId);
+    } catch (SchedulerException | RuntimeException e) {
+      LOGGER.warn(
+          "Can't check whether a regular run was requested, the run goes on: {}", e.getMessage());
+      return false;
+    }
   }
 
   private static Context getVertxContext(final Scheduler scheduler) throws JobExecutionException {
@@ -154,53 +157,6 @@ public class HarvestProviderJob extends AbstractHarvestJob {
         INITIAL_CONCURRENCY,
         ErrorHandlingLoader.forTenant(tenantId),
         QueueItem.fromParked(retryItems));
-  }
-
-  /** Checks whether a run should be cancelled. */
-  @FunctionalInterface
-  interface CancelCheck {
-    boolean shouldCancel() throws SchedulerException;
-  }
-
-  /**
-   * Like {@link #await(Future)}, but checks every {@code checkInterval} whether the run should be
-   * cancelled, and then calls {@code cancel} once. A failing check is logged and the run goes on.
-   *
-   * @param finished completes or fails when the run has ended; {@code cancel} must make it end
-   */
-  static void awaitOrCancel(
-      final Future<?> finished,
-      final Duration checkInterval,
-      final CancelCheck cancelCheck,
-      final Runnable cancel)
-      throws JobExecutionException {
-    final var future = finished.toCompletionStage().toCompletableFuture();
-    var cancelRequested = false;
-    while (true) {
-      try {
-        future.get(checkInterval.toMillis(), TimeUnit.MILLISECONDS);
-        return;
-      } catch (TimeoutException e) {
-        if (!cancelRequested && shouldCancel(cancelCheck)) {
-          cancelRequested = true;
-          cancel.run();
-        }
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new JobExecutionException(e);
-      } catch (ExecutionException | RuntimeException e) {
-        throw new JobExecutionException(e);
-      }
-    }
-  }
-
-  private static boolean shouldCancel(final CancelCheck cancelCheck) {
-    try {
-      return cancelCheck.shouldCancel();
-    } catch (SchedulerException | RuntimeException e) {
-      LOGGER.warn("Can't check whether to cancel the run, it goes on: {}", e.getMessage());
-      return false;
-    }
   }
 
   /** Blocks until the future completes and returns its result; a failure fails the job. */
