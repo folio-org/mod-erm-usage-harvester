@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.InvalidReportException;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.olf.erm.usage.harvester.endpoints.TooManyRequestsException;
@@ -100,8 +101,9 @@ class FetcherTest {
     final var receivedFuture = fetcher.loadInitialItems();
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(receivedFuture.result())
-        .as("... the fetch list, with a retry count of 0")
-        .containsExactlyInAnyOrderElementsOf(QueueItem.createQueueItemList(FETCH_LIST, 0));
+        .as("... the fetch list, with no attempts yet")
+        .containsExactlyInAnyOrderElementsOf(
+            QueueItem.createQueueItemList(FETCH_LIST, Attempts.NONE));
   }
 
   @Test

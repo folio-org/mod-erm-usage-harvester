@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 
 /** Tests for {@link WorkerController}. */
@@ -39,7 +40,8 @@ class WorkerControllerTest {
           new FetchItem("TR", "2025-01-01", "2025-01-31"),
           new FetchItem("DR", "2024-03-01", "2025-03-31"));
 
-  private static final List<QueueItem> QUEUE_ITEMS = QueueItem.createQueueItemList(FETCH_ITEMS, 2);
+  private static final List<QueueItem> QUEUE_ITEMS =
+      QueueItem.createQueueItemList(FETCH_ITEMS, Attempts.NONE);
 
   private static final Instant DUE_AT = Instant.parse("2025-02-01T10:30:00Z");
 
@@ -165,7 +167,7 @@ class WorkerControllerTest {
 
   @Test
   void testParkAndSealParked() {
-    controller.park(QUEUE_ITEMS, DUE_AT, REASON);
+    controller.park(FETCH_ITEMS, 2, DUE_AT, REASON);
 
     final var parked = controller.sealParked();
     assertThat(parked)
@@ -179,10 +181,10 @@ class WorkerControllerTest {
 
   @Test
   void testParkAfterSealIsIgnored() {
-    controller.park(QUEUE_ITEMS.subList(0, 1), DUE_AT, REASON);
+    controller.park(FETCH_ITEMS.subList(0, 1), 2, DUE_AT, REASON);
     final var first = controller.sealParked();
 
-    controller.park(QUEUE_ITEMS.subList(1, 2), DUE_AT, REASON);
+    controller.park(FETCH_ITEMS.subList(1, 2), 2, DUE_AT, REASON);
 
     assertThat(controller.sealParked())
         .as("... a later park adds nothing, and sealing again returns the same items")
@@ -192,7 +194,7 @@ class WorkerControllerTest {
 
   @Test
   void testParkedItemsSurviveUndeployAndAbort() {
-    controller.park(QUEUE_ITEMS, DUE_AT, REASON);
+    controller.park(FETCH_ITEMS, 2, DUE_AT, REASON);
 
     controller.undeploy();
     controller.abort("Something went wrong");
@@ -213,8 +215,9 @@ class WorkerControllerTest {
             new ParkedItem(FETCH_ITEMS.get(1), 3, DUE_AT.plusSeconds(60), REASON));
 
     assertThat(QueueItem.fromParked(parked))
-        .as("... each item keeps its retry count, in the same order")
+        .as("... each item keeps its retry count and starts with no throttles, in the same order")
         .containsExactly(
-            QueueItem.of(FETCH_ITEMS.getFirst(), 1), QueueItem.of(FETCH_ITEMS.get(1), 3));
+            new QueueItem(FETCH_ITEMS.getFirst(), new Attempts(0, 1)),
+            new QueueItem(FETCH_ITEMS.get(1), new Attempts(0, 3)));
   }
 }

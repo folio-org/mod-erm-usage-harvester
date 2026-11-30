@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 
 /**
@@ -67,8 +68,8 @@ final class TestWorkerController implements WorkerController {
   }
 
   @Override
-  public void park(List<QueueItem> items, Instant dueAt, String reason) {
-    parkCalls.add(new ParkCall(items, dueAt, reason));
+  public void park(List<FetchItem> items, int retryCount, Instant dueAt, String reason) {
+    parkCalls.add(new ParkCall(items, retryCount, dueAt, reason));
   }
 
   @Override
@@ -76,6 +77,6 @@ final class TestWorkerController implements WorkerController {
     return List.of();
   }
 
-  /** One recorded call of {@link #park(List, Instant, String)}. */
-  record ParkCall(List<QueueItem> items, Instant dueAt, String reason) {}
+  /** One recorded call of {@link #park(List, int, Instant, String)}. */
+  record ParkCall(List<FetchItem> items, int retryCount, Instant dueAt, String reason) {}
 }

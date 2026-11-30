@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 
 /** Test class for {@link Orchestrator} */
@@ -85,9 +86,9 @@ class OrchestratorTest {
         .as("... we got the correct number of items in the queue")
         .hasSameSizeAs(FETCH_LIST);
     assertThat(controller.queueItems)
-        .as("... the items of a regular run start with a retry count of 0")
-        .extracting(QueueItem::retryCount)
-        .containsOnly(0);
+        .as("... the items of a regular run start with no attempts")
+        .extracting(QueueItem::attempts)
+        .containsOnly(Attempts.NONE);
     assertThat(controller.startQueueWithWasCalled).as("... the queue was started").isTrue();
     assertThat(controller.undeployWasCalled).as("... the queue was not undeployed").isFalse();
     assertThat(controller.abortThrowable).isNull();
@@ -129,7 +130,7 @@ class OrchestratorTest {
   @Test
   void testStartWithInitialItemsKeepsRetryCount() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var retryItems = List.of(new QueueItem(FETCH_LIST.getFirst(), 2));
+    final var retryItems = List.of(new QueueItem(FETCH_LIST.getFirst(), new Attempts(0, 2)));
     final var fetcher = configureFetcher(counterReportsClient, retryItems);
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
     final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);

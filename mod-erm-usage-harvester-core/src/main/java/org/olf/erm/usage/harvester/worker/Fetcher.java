@@ -12,6 +12,7 @@ import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.DateUtil;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,7 +73,7 @@ final class Fetcher {
 
   /**
    * Determines the items the run starts with: the retry items of a retry run, or the provider's
-   * fetch list with a retry count of 0.
+   * fetch list with no attempts yet.
    *
    * @return a future list of the initial queue items
    */
@@ -82,7 +83,8 @@ final class Fetcher {
       return Future.succeededFuture(initialItems);
     }
 
-    return getFetchList().map(fetchItems -> QueueItem.createQueueItemList(fetchItems, 0));
+    return getFetchList()
+        .map(fetchItems -> QueueItem.createQueueItemList(fetchItems, Attempts.NONE));
   }
 
   /**

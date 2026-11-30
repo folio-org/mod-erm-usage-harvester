@@ -26,11 +26,11 @@ public interface ErrorHandlingStrategy {
    * Handles the error on report fetching.
    *
    * @param fetchItem the fetch item to handle the error for
-   * @param retryCount the number of retries already performed
+   * @param attempts how often fetching the item has already been tried again
    * @param t the {@link Throwable} to take care of
    * @return the error handling result
    */
-  ErrorHandlingResult handleFetchError(FetchItem fetchItem, int retryCount, Throwable t);
+  ErrorHandlingResult handleFetchError(FetchItem fetchItem, Attempts attempts, Throwable t);
 
   /**
    * @return The current default error handling strategy. This will be removed as soon as {@link
@@ -46,7 +46,7 @@ public interface ErrorHandlingStrategy {
    */
   class DefaultErrorHandlingStrategy implements ErrorHandlingStrategy {
 
-    private static final int RETRY_COUNT_TOO_MANY_REQUESTS = 2;
+    private static final int MAX_THROTTLES = 2;
 
     private final UsageDataProvider usageDataProvider;
 
@@ -57,10 +57,11 @@ public interface ErrorHandlingStrategy {
     /** Dispatches the error to the matching handler by its type. */
     @Override
     public ErrorHandlingResult handleFetchError(
-        final FetchItem fetchItem, final int retryCount, final Throwable t) {
+        final FetchItem fetchItem, final Attempts attempts, final Throwable t) {
+      final var throttleCount = attempts.throttleCount();
       return switch (t) {
-        case CounterApiException e -> handleCounterApiException(fetchItem, retryCount, e);
-        case TooManyRequestsException e -> handleTooManyRequests(fetchItem, retryCount, e);
+        case CounterApiException e -> handleCounterApiException(fetchItem, throttleCount, e);
+        case TooManyRequestsException e -> handleTooManyRequests(fetchItem, throttleCount, e);
         case InvalidReportException e -> handleInvalidReport(fetchItem, e);
         default -> handleUnknownError(fetchItem, t);
       };
@@ -89,9 +90,9 @@ public interface ErrorHandlingStrategy {
      * exception codes, see UIEUS-430, UIEUS-389, UIEUS-371, UIEUS-431 and UIEUS-499.
      */
     private ErrorHandlingResult handleCounterApiException(
-        final FetchItem fetchItem, final int retryCount, final CounterApiException e) {
+        final FetchItem fetchItem, final int throttleCount, final CounterApiException e) {
       if (isTooManyRequests(e)) {
-        return handleTooManyRequests(fetchItem, retryCount, e);
+        return handleTooManyRequests(fetchItem, throttleCount, e);
       }
 
       return handleInvalidReport(fetchItem, e);
@@ -108,9 +109,9 @@ public interface ErrorHandlingStrategy {
     }
 
     private ErrorHandlingResult handleTooManyRequests(
-        final FetchItem fetchItem, final int retryCount, final Throwable t) {
-      if (retryCount < RETRY_COUNT_TOO_MANY_REQUESTS) {
-        return new ErrorHandlingResult.Throttle(List.of(fetchItem), retryCount + 1);
+        final FetchItem fetchItem, final int throttleCount, final Throwable t) {
+      if (throttleCount < MAX_THROTTLES) {
+        return new ErrorHandlingResult.Throttle(List.of(fetchItem), throttleCount + 1);
       }
 
       final var reports = createFailedReports(fetchItem, t, usageDataProvider);

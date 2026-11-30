@@ -88,10 +88,10 @@ public class WorkerVerticleITProviderRetryLater implements ServiceEndpointProvid
       @Override
       public ErrorHandlingStrategy getErrorHandlingStrategy(final UsageDataProvider udp) {
         final var defaultStrategy = ErrorHandlingStrategy.create(udp);
-        return (fetchItem, retryCount, t) ->
-            retryCount < MAX_RETRIES.get()
-                ? new RetryLater(List.of(fetchItem), retryCount + 1, DELAY, "test")
-                : defaultStrategy.handleFetchError(fetchItem, retryCount, t);
+        return (fetchItem, attempts, t) ->
+            attempts.retryCount() < MAX_RETRIES.get()
+                ? new RetryLater(List.of(fetchItem), attempts.retryCount() + 1, DELAY, "test")
+                : defaultStrategy.handleFetchError(fetchItem, attempts, t);
       }
 
       @Override

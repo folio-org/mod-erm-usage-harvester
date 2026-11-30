@@ -37,35 +37,38 @@ class DefaultErrorHandlingStrategyTest {
   @Test
   void testTooManyRequestsReturnsThrottleWhileRetriesRemain() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_TR, 0, new TooManyRequestsException("Slow down"));
+        strategy.handleFetchError(
+            FETCH_ITEM_TR, throttled(0), new TooManyRequestsException("Slow down"));
 
     assertResult(
         result,
         Throttle.class,
         throttle -> {
           assertThat(throttle.items()).containsExactly(FETCH_ITEM_TR);
-          assertThat(throttle.retryCount()).isEqualTo(1);
+          assertThat(throttle.throttleCount()).isEqualTo(1);
         });
   }
 
   @Test
   void testTooManyRequestsReturnsThrottleForEachRetryBelowThreshold() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_TR, 1, new TooManyRequestsException("Slow down"));
+        strategy.handleFetchError(
+            FETCH_ITEM_TR, throttled(1), new TooManyRequestsException("Slow down"));
 
     assertResult(
         result,
         Throttle.class,
         throttle -> {
           assertThat(throttle.items()).containsExactly(FETCH_ITEM_TR);
-          assertThat(throttle.retryCount()).isEqualTo(2);
+          assertThat(throttle.throttleCount()).isEqualTo(2);
         });
   }
 
   @Test
   void testTooManyRequestsReturnsGiveUpSlowDownWhenRetriesExhausted() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_TR, 2, new TooManyRequestsException("Slow down"));
+        strategy.handleFetchError(
+            FETCH_ITEM_TR, throttled(2), new TooManyRequestsException("Slow down"));
 
     assertResult(
         result,
@@ -86,7 +89,8 @@ class DefaultErrorHandlingStrategyTest {
   @Test
   void testTooManyRequestsGiveUpSlowDownCreatesReportPerExpandedMonth() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_DR, 2, new TooManyRequestsException("Slow down"));
+        strategy.handleFetchError(
+            FETCH_ITEM_DR, throttled(2), new TooManyRequestsException("Slow down"));
 
     assertResult(
         result,
@@ -102,7 +106,8 @@ class DefaultErrorHandlingStrategyTest {
   @Test
   void testInvalidReportReturnsGiveUpForSingleMonthItem() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_TR, 0, new InvalidReportException("Invalid report"));
+        strategy.handleFetchError(
+            FETCH_ITEM_TR, throttled(0), new InvalidReportException("Invalid report"));
 
     assertResult(
         result,
@@ -122,7 +127,8 @@ class DefaultErrorHandlingStrategyTest {
   @Test
   void testInvalidReportReturnsRetryNowForMultiMonthItem() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_DR, 0, new InvalidReportException("Invalid report"));
+        strategy.handleFetchError(
+            FETCH_ITEM_DR, throttled(0), new InvalidReportException("Invalid report"));
 
     assertResult(
         result,
@@ -138,7 +144,8 @@ class DefaultErrorHandlingStrategyTest {
   @Test
   void testUnknownErrorReturnsGiveUpWithFailedReportPerExpandedMonth() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_DR, 0, new RuntimeException("Something went wrong"));
+        strategy.handleFetchError(
+            FETCH_ITEM_DR, throttled(0), new RuntimeException("Something went wrong"));
 
     assertResult(
         result,
@@ -159,7 +166,7 @@ class DefaultErrorHandlingStrategyTest {
   void testUnknownErrorWithoutMessageUsesToString() {
     var error = new RuntimeException();
 
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, error);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), error);
 
     assertResult(
         result,
@@ -173,14 +180,14 @@ class DefaultErrorHandlingStrategyTest {
   @ParameterizedTest
   @MethodSource("tooManyRequestsCounterApiExceptions")
   void testCounterApiExceptionTooManyRequestsReturnsThrottle(CounterApiException e) {
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), e);
 
     assertResult(
         result,
         Throttle.class,
         throttle -> {
           assertThat(throttle.items()).containsExactly(FETCH_ITEM_TR);
-          assertThat(throttle.retryCount()).isEqualTo(1);
+          assertThat(throttle.throttleCount()).isEqualTo(1);
         });
   }
 
@@ -188,7 +195,7 @@ class DefaultErrorHandlingStrategyTest {
   @MethodSource("tooManyRequestsCounterApiExceptions")
   void testCounterApiExceptionTooManyRequestsReturnsGiveUpSlowDownWhenRetriesExhausted(
       CounterApiException e) {
-    var result = strategy.handleFetchError(FETCH_ITEM_DR, 2, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_DR, throttled(2), e);
 
     assertResult(
         result,
@@ -204,7 +211,7 @@ class DefaultErrorHandlingStrategyTest {
   @ParameterizedTest
   @MethodSource("counterApiExceptions")
   void testCounterApiExceptionReturnsGiveUpForSingleMonthItem(CounterApiException e) {
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), e);
 
     assertResult(
         result,
@@ -226,7 +233,7 @@ class DefaultErrorHandlingStrategyTest {
   void testCounterApiExceptionWithAliasIgnoresCase(String message) {
     var e = header("[{\"Code\":2000,\"Message\":\"" + message + "\"}]");
 
-    var result = strategy.handleFetchError(FETCH_ITEM_DR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_DR, throttled(0), e);
 
     assertThat(result).isInstanceOf(Throttle.class);
   }
@@ -235,7 +242,7 @@ class DefaultErrorHandlingStrategyTest {
   void testCounterApiExceptionInReportHeaderWithMessageOnlyAliasReturnsThrottle() {
     var e = header("[{\"Message\":\"Client has made too many requests\"}]");
 
-    var result = strategy.handleFetchError(FETCH_ITEM_DR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_DR, throttled(0), e);
 
     assertResult(
         result,
@@ -246,7 +253,7 @@ class DefaultErrorHandlingStrategyTest {
   @ParameterizedTest
   @MethodSource("counterApiExceptions")
   void testCounterApiExceptionReturnsRetryNowForMultiMonthItem(CounterApiException e) {
-    var result = strategy.handleFetchError(FETCH_ITEM_DR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_DR, throttled(0), e);
 
     assertResult(
         result,
@@ -262,7 +269,7 @@ class DefaultErrorHandlingStrategyTest {
   @ParameterizedTest
   @MethodSource("counterApiExceptions")
   void testCounterApiExceptionAddsApiExceptionsToFailedReport(CounterApiException e) {
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), e);
 
     assertResult(
         result,
@@ -286,7 +293,7 @@ class DefaultErrorHandlingStrategyTest {
             "[{\"Code\":3030,\"Message\":\"No Usage Available for Requested Dates\","
                 + "\"Data\":\"No usage for 2025-01\",\"Help_URL\":\"https://example.org/help\"}]");
 
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), e);
 
     assertResult(
         result,
@@ -322,7 +329,7 @@ class DefaultErrorHandlingStrategyTest {
         "[{\"Code\":3030,\"Message\":\"  \\t\",\"Data\":\" \\n \",\"Help_URL\":\" \"}]"
       })
   void testCounterApiExceptionWithoutOptionalFieldsHasNoOptionalFields(String exceptionsJson) {
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, header(exceptionsJson));
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), header(exceptionsJson));
 
     assertResult(
         result,
@@ -349,7 +356,7 @@ class DefaultErrorHandlingStrategyTest {
         header(
             "[{\"Message\":\"No code here\"},{\"Code\":3031},{\"Code\":\"x\",\"Message\":\"y\"}]");
 
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), e);
 
     assertResult(
         result,
@@ -368,7 +375,7 @@ class DefaultErrorHandlingStrategyTest {
   void testCounterApiExceptionWithoutAnyCodeAddsNoApiExceptions() {
     var e = header("[{\"Message\":\"No code here\"}]");
 
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), e);
 
     assertResult(
         result,
@@ -383,7 +390,7 @@ class DefaultErrorHandlingStrategyTest {
   void testCounterApiExceptionTooManyRequestsAddsApiExceptionsToEachExpandedMonth() {
     var e = header("[{\"Code\":1020,\"Message\":\"Client has made too many requests\"}]");
 
-    var result = strategy.handleFetchError(FETCH_ITEM_DR, 2, e);
+    var result = strategy.handleFetchError(FETCH_ITEM_DR, throttled(2), e);
 
     assertResult(
         result,
@@ -406,7 +413,7 @@ class DefaultErrorHandlingStrategyTest {
   @ParameterizedTest
   @MethodSource("nonCounterApiExceptions")
   void testNonCounterApiExceptionAddsNoApiExceptions(Throwable t) {
-    var result = strategy.handleFetchError(FETCH_ITEM_TR, 0, t);
+    var result = strategy.handleFetchError(FETCH_ITEM_TR, throttled(0), t);
 
     assertResult(
         result,
@@ -420,7 +427,8 @@ class DefaultErrorHandlingStrategyTest {
   @Test
   void testTooManyRequestsExceptionAddsNoApiExceptions() {
     var result =
-        strategy.handleFetchError(FETCH_ITEM_TR, 2, new TooManyRequestsException("Slow down"));
+        strategy.handleFetchError(
+            FETCH_ITEM_TR, throttled(2), new TooManyRequestsException("Slow down"));
 
     assertResult(
         result,
@@ -473,5 +481,9 @@ class DefaultErrorHandlingStrategyTest {
 
   private static CounterApiException bare(int statusCode, String body) {
     return CounterApiException.fromBareBody(statusCode, "Some Status", body).orElseThrow();
+  }
+
+  private static Attempts throttled(final int throttleCount) {
+    return new Attempts(throttleCount, 0);
   }
 }

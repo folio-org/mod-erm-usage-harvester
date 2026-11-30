@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle.ParkedItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,14 +73,15 @@ interface WorkerController {
   /**
    * Parks items that are to be retried later, in a separate retry run.
    *
-   * @param items the queue items to retry, with the retry count they get in the retry run
+   * @param items the items to retry
+   * @param retryCount the retry count the items get in the retry run
    * @param dueAt the earliest point in time the items may be retried
    * @param reason a short description of why the items are retried, for logs
    */
-  void park(List<QueueItem> items, Instant dueAt, String reason);
+  void park(List<FetchItem> items, int retryCount, Instant dueAt, String reason);
 
   /**
-   * Closes the list of parked items and returns it. Later calls to {@link #park(List, Instant,
+   * Closes the list of parked items and returns it. Later calls to {@link #park(List, int, Instant,
    * String)} don't add anything, and later calls to this method return the same items.
    *
    * @return an immutable snapshot of the parked items
@@ -240,7 +242,8 @@ interface WorkerController {
 
     /** {@inheritDoc} */
     @Override
-    public synchronized void park(List<QueueItem> items, Instant dueAt, String reason) {
+    public synchronized void park(
+        List<FetchItem> items, int retryCount, Instant dueAt, String reason) {
       if (sealed) {
         LOGGER.warn(
             logCtx.createMsg(
@@ -250,7 +253,7 @@ interface WorkerController {
                 reason));
         return;
       }
-      items.forEach(qi -> parked.add(new ParkedItem(qi.item(), qi.retryCount(), dueAt, reason)));
+      items.forEach(item -> parked.add(new ParkedItem(item, retryCount, dueAt, reason)));
     }
 
     /** {@inheritDoc} */
@@ -289,40 +292,43 @@ interface WorkerController {
    * Item to be put to the queue
    *
    * @param item the fetch item
-   * @param retryCount how many retries to fetch the item
+   * @param attempts how often fetching the item has already been tried again
    */
-  record QueueItem(FetchItem item, int retryCount) {
+  record QueueItem(FetchItem item, Attempts attempts) {
 
     /**
      * Turns a list of {@link FetchItem} items into a list of {@link QueueItem} items.
      *
      * @param itemList the list of fetch items
-     * @param retryCount how many retries are allowed
+     * @param attempts the attempts every item gets
      * @return the list of queue items
      */
     static List<QueueItem> createQueueItemList(
-        final List<FetchItem> itemList, final int retryCount) {
-      return itemList.stream().map(item -> new QueueItem(item, retryCount)).toList();
+        final List<FetchItem> itemList, final Attempts attempts) {
+      return itemList.stream().map(item -> new QueueItem(item, attempts)).toList();
     }
 
     /**
-     * Turns parked items into queue items, keeping each item's retry count. Due time and reason are
-     * not needed in the queue.
+     * Turns parked items into queue items, keeping each item's retry count. The throttle count
+     * starts at 0, since throttling starts fresh in every run. Due time and reason are not needed
+     * in the queue.
      *
      * @param parked the parked items
      * @return the list of queue items, in the same order
      */
     static List<QueueItem> fromParked(final List<ParkedItem> parked) {
-      return parked.stream().map(p -> new QueueItem(p.item(), p.retryCount())).toList();
+      return parked.stream()
+          .map(p -> new QueueItem(p.item(), new Attempts(0, p.retryCount())))
+          .toList();
     }
 
     /**
      * @param item the fetch item
-     * @param retryCount the retry count
+     * @param throttleCount the throttle count; the retry count is 0
      * @return the new queue item
      */
-    static QueueItem of(final FetchItem item, final int retryCount) {
-      return new QueueItem(item, retryCount);
+    static QueueItem of(final FetchItem item, final int throttleCount) {
+      return new QueueItem(item, new Attempts(throttleCount, 0));
     }
   }
 }

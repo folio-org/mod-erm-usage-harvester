@@ -12,9 +12,9 @@ public sealed interface ErrorHandlingResult {
    * Retry to fetch the items, but throttling the concurrency
    *
    * @param items the items to retry
-   * @param retryCount the retry counter for the items
+   * @param throttleCount the throttle count the items get, usually the current count + 1
    */
-  record Throttle(List<FetchItem> items, int retryCount) implements ErrorHandlingResult {}
+  record Throttle(List<FetchItem> items, int throttleCount) implements ErrorHandlingResult {}
 
   /**
    * Retry to fetch the items

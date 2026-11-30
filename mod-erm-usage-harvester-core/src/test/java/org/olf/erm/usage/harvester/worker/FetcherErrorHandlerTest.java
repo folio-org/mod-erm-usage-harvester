@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;
@@ -73,7 +74,8 @@ class FetcherErrorHandlerTest {
 
   /** A strategy that answers every error with RetryLater for the failed item. */
   private static final ErrorHandlingStrategy RETRY_LATER_STRATEGY =
-      (item, retryCount, t) -> new RetryLater(List.of(item), retryCount + 1, DELAY, REASON);
+      (item, attempts, t) ->
+          new RetryLater(List.of(item), attempts.retryCount() + 1, DELAY, REASON);
 
   private static final String LOGGER_NAME = FetcherErrorHandler.DefaultErrorHandler.class.getName();
 
@@ -113,8 +115,19 @@ class FetcherErrorHandlerTest {
     assertThat(result).as("... no reports are returned yet").isEmpty();
     assertThat(controller.concurrencyWasDisabled).as("... concurrency was disabled").isTrue();
     assertThat(controller.queueItems)
-        .as("... the item was re-enqueued with an incremented retry count")
+        .as("... the item was re-enqueued with an incremented throttle count")
         .containsExactly(QueueItem.of(FETCH_ITEM_TR, 1));
+  }
+
+  @Test
+  void testThrottleKeepsTheRetryCount() {
+    handler.handleException(
+        new TooManyRequestsException("Slow down"),
+        new QueueItem(FETCH_ITEM_TR, new Attempts(0, 2)));
+
+    assertThat(controller.queueItems)
+        .as("... only the throttle count is incremented")
+        .containsExactly(new QueueItem(FETCH_ITEM_TR, new Attempts(1, 2)));
   }
 
   @Test
@@ -162,11 +175,23 @@ class FetcherErrorHandlerTest {
 
     assertThat(result).as("... no reports are returned yet").isEmpty();
     assertThat(controller.queueItems)
-        .as("... one queue item per expanded month, each with retry count 0")
+        .as("... one queue item per expanded month, each with no attempts")
         .containsExactly(
             QueueItem.of(new FetchItem("DR", "2025-01-01", "2025-01-31"), 0),
             QueueItem.of(new FetchItem("DR", "2025-02-01", "2025-02-28"), 0),
             QueueItem.of(new FetchItem("DR", "2025-03-01", "2025-03-31"), 0));
+  }
+
+  @Test
+  void testRetryNowResetsTheThrottleCountAndKeepsTheRetryCount() {
+    handler.handleException(
+        new InvalidReportException("Invalid report"),
+        new QueueItem(FETCH_ITEM_DR, new Attempts(1, 2)));
+
+    assertThat(controller.queueItems)
+        .as("... the expanded months start without throttles but keep the retry count")
+        .extracting(QueueItem::attempts)
+        .containsOnly(new Attempts(0, 2));
   }
 
   @Test
@@ -265,8 +290,7 @@ class FetcherErrorHandlerTest {
     assertThat(result).as("... no reports are returned").isEmpty();
     assertThat(controller.parkCalls)
         .as("... the item was parked once, due after the delay, with an incremented retry count")
-        .containsExactly(
-            new ParkCall(List.of(QueueItem.of(FETCH_ITEM_TR, 1)), NOW.plus(DELAY), REASON));
+        .containsExactly(new ParkCall(List.of(FETCH_ITEM_TR), 1, NOW.plus(DELAY), REASON));
     assertThat(controller.queueItems).as("... nothing was re-enqueued").isEmpty();
     assertThat(controller.concurrencyWasDisabled).as("... concurrency was not disabled").isFalse();
   }
@@ -276,19 +300,20 @@ class FetcherErrorHandlerTest {
     final var retryHandler =
         FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY, FIXED_CLOCK);
 
-    retryHandler.handleException(new RuntimeException("try later"), QueueItem.of(FETCH_ITEM_TR, 2));
+    retryHandler.handleException(
+        new RuntimeException("try later"), new QueueItem(FETCH_ITEM_TR, new Attempts(1, 2)));
 
     assertThat(controller.parkCalls)
         .singleElement()
-        .satisfies(
-            call -> assertThat(call.items()).containsExactly(QueueItem.of(FETCH_ITEM_TR, 3)));
+        .satisfies(call -> assertThat(call.retryCount()).isEqualTo(3));
   }
 
   @Test
   void testRetryLaterParksAllItemsInOneCall() {
     final var monthItems = FETCH_ITEM_DR.expand();
     final ErrorHandlingStrategy splittingStrategy =
-        (item, retryCount, t) -> new RetryLater(item.expand(), retryCount + 1, DELAY, REASON);
+        (item, attempts, t) ->
+            new RetryLater(item.expand(), attempts.retryCount() + 1, DELAY, REASON);
     final var retryHandler =
         FetcherErrorHandler.create(LOG_CTX, controller, splittingStrategy, FIXED_CLOCK);
 
@@ -296,8 +321,7 @@ class FetcherErrorHandlerTest {
 
     assertThat(controller.parkCalls)
         .as("... all items were parked in one call with the same due time")
-        .containsExactly(
-            new ParkCall(QueueItem.createQueueItemList(monthItems, 1), NOW.plus(DELAY), REASON));
+        .containsExactly(new ParkCall(monthItems, 1, NOW.plus(DELAY), REASON));
   }
 
   @Test

@@ -16,6 +16,7 @@ import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.olf.erm.usage.harvester.ClockProvider;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.endpoints.Attempts;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
@@ -75,7 +76,7 @@ interface FetcherErrorHandler {
       LOGGER.info(logCtx.createMsg("{} Received {}", queueItem.item(), getMessageOrToString(t)));
 
       final var errorHandlingResult =
-          strategy.handleFetchError(queueItem.item(), queueItem.retryCount(), t);
+          strategy.handleFetchError(queueItem.item(), queueItem.attempts(), t);
 
       if (t instanceof CounterApiException e) {
         LOGGER.info(
@@ -88,8 +89,10 @@ interface FetcherErrorHandler {
       }
 
       return switch (errorHandlingResult) {
-        case Throttle(var items, var retryCount) -> handleThrottle(items, retryCount, queueItem);
-        case RetryNow(var items) -> handleRetryNow(items, 0, queueItem);
+        case Throttle(var items, var throttleCount) ->
+            handleThrottle(items, queueItem.attempts().withThrottleCount(throttleCount), queueItem);
+        case RetryNow(var items) ->
+            handleRetryNow(items, queueItem.attempts().withThrottleCount(0), queueItem);
         case GiveUpSlowDown(var reports) -> handleGiveUpSlowDown(reports, queueItem);
         case GiveUp(var reports) -> handleGiveUp(reports, queueItem);
         case RetryLater(var items, var retryCount, var delay, var reason) ->
@@ -98,16 +101,16 @@ interface FetcherErrorHandler {
     }
 
     private List<CounterReport> handleThrottle(
-        final List<FetchItem> items, final int retryCount, final QueueItem queueItem) {
+        final List<FetchItem> items, final Attempts attempts, final QueueItem queueItem) {
       LOGGER.info(logCtx.createMsg("Concurrency disabled for {}", queueItem));
       controller.disableConcurrency();
 
-      return handleRetryNow(items, retryCount, queueItem);
+      return handleRetryNow(items, attempts, queueItem);
     }
 
     private List<CounterReport> handleRetryNow(
-        final List<FetchItem> items, final int retryCount, final QueueItem queueItem) {
-      final var queueItems = QueueItem.createQueueItemList(items, retryCount);
+        final List<FetchItem> items, final Attempts attempts, final QueueItem queueItem) {
+      final var queueItems = QueueItem.createQueueItemList(items, attempts);
       LOGGER.info(logCtx.createMsg("Re-queueing {} item(s) for {}", queueItems.size(), queueItem));
       controller.enqueue(queueItems);
 
@@ -135,15 +138,15 @@ interface FetcherErrorHandler {
         final String reason,
         final QueueItem queueItem) {
       final var dueAt = Instant.now(clock).plus(delay);
-      final var queueItems = QueueItem.createQueueItemList(items, retryCount);
       LOGGER.info(
           logCtx.createMsg(
-              "Parking {} item(s) for {} until {}: {}",
-              queueItems.size(),
+              "Parking {} item(s) for {} until {} with retry count {}: {}",
+              items.size(),
               queueItem,
               dueAt,
+              retryCount,
               reason));
-      controller.park(queueItems, dueAt, reason);
+      controller.park(items, retryCount, dueAt, reason);
 
       return Collections.emptyList();
     }
