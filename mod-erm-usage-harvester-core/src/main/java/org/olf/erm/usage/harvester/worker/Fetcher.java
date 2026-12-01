@@ -37,35 +37,39 @@ final class Fetcher {
 
   private final FetcherErrorHandler errorHandler;
 
+  private final int maxFailedAttempts;
+
   /**
    * @param counterReportsClient the counter reports client to get the fetch list from
    * @param usageDataProvider the usage data provider to fetch reports for
    * @param serviceEndpoint the service endpoint to use for fetching reports
    * @param logCtx the logger context
    * @param errorHandler the fetcher error handler taking care of error handling
+   * @param maxFailedAttempts months whose failed report has reached this number of failed attempts
+   *     are left out of the fetch list
    */
   Fetcher(
       final ExtCounterReportsClient counterReportsClient,
       final UsageDataProvider usageDataProvider,
       final ServiceEndpoint serviceEndpoint,
       final LoggerContext logCtx,
-      final FetcherErrorHandler errorHandler) {
+      final FetcherErrorHandler errorHandler,
+      final int maxFailedAttempts) {
     this.logCtx = logCtx;
     this.counterReportsClient = counterReportsClient;
     this.usageDataProvider = usageDataProvider;
     this.serviceEndpoint = serviceEndpoint;
     this.errorHandler = errorHandler;
+    this.maxFailedAttempts = maxFailedAttempts;
   }
 
   /**
    * Retrieves the list of items to fetch from the {@link ExtCounterReportsClient}, passing in the
-   * {@link UsageDataProvider} and maximum number of failed attempts as a dependency.
+   * {@link UsageDataProvider} and the maximum number of failed attempts.
    *
-   * @param maxFailedAttempts the maximum number of failed attempts allowed before giving up on
-   *     fetching a report
    * @return a future list of items to fetch
    */
-  Future<List<FetchItem>> getFetchList(final int maxFailedAttempts) {
+  Future<List<FetchItem>> getFetchList() {
     return counterReportsClient
         .getFetchList(usageDataProvider, maxFailedAttempts)
         .map(

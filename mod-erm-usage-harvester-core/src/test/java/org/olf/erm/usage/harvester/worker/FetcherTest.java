@@ -81,7 +81,8 @@ class FetcherTest {
         (t, qi) -> {
           HANDLER_CALLS.add(t);
           return Collections.emptyList();
-        });
+        },
+        5);
   }
 
   @Test
@@ -89,7 +90,7 @@ class FetcherTest {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
     final var fetcher = configureFetcher(counterReportsClient, null);
 
-    final var receivedFuture = fetcher.getFetchList(5);
+    final var receivedFuture = fetcher.getFetchList();
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(receivedFuture.result())
         .as("... it contains the expected result")
@@ -101,7 +102,7 @@ class FetcherTest {
     final var counterReportsClient = new TestCounterReportsClient(null);
     final var fetcher = configureFetcher(counterReportsClient, null);
 
-    final var receivedFuture = fetcher.getFetchList(5);
+    final var receivedFuture = fetcher.getFetchList();
     assertThat(receivedFuture.failed()).as("... the future failed").isTrue();
   }
 

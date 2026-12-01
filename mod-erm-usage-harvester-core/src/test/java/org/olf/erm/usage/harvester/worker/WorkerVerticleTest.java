@@ -94,6 +94,10 @@ class WorkerVerticleTest {
         .containsExactly(deploymentId);
     assertThat(WorkerVerticleITProviderLifecycle.CREATED_WITH_VERTX).containsExactly(vertx);
     assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
+    assertThat(counterReportsClient.fetchListRequests.get())
+        .as("... the fetch list was loaded once")
+        .isEqualTo(1);
+    assertThat(workerVerticle.getParked()).as("... nothing was parked").isEmpty();
   }
 
   @Test
@@ -192,6 +196,156 @@ class WorkerVerticleTest {
             "... only the reports that caused the abort were uploaded, nothing of the cut-off"
                 + " fetch")
         .isEqualTo(WorkerVerticleITProviderAbort.REPORTS_PER_FETCH);
+  }
+
+  @Test
+  void testStartsWithInitialItemsInsteadOfFetchList() {
+    final var initialItems =
+        List.of(
+            new FetchItem("TR", "2025-01-01", "2025-01-31"),
+            new FetchItem("DR", "2025-02-01", "2025-02-28"));
+    final var usageDataProvidersClient = new UsageDataProvidersClientStub(false);
+    final var counterReportsClient =
+        new CounterReportsClientStub(
+            Future.succeededFuture(List.of(new FetchItem("PR", "2024-01-01", "2024-01-31"))));
+    final var errorHandlingLoads = new AtomicInteger();
+    final var workerVerticle =
+        new WorkerVerticle(
+            counterReportsClient,
+            usageDataProvidersClient,
+            "tenant",
+            usageDataProvider,
+            1,
+            context -> {
+              errorHandlingLoads.incrementAndGet();
+              return loadErrorHandlingAsync(Future.succeededFuture(new ErrorHandling()))
+                  .load(context);
+            },
+            initialItems);
+
+    final String deploymentId = deploy(workerVerticle).await();
+    workerVerticle.getFinished().await();
+
+    assertThat(WorkerVerticleITProviderLifecycle.FETCHED)
+        .as("... exactly the initial items were fetched")
+        .containsExactlyInAnyOrderElementsOf(initialItems);
+    assertThat(counterReportsClient.fetchListRequests.get())
+        .as("... the fetch list was not loaded")
+        .isZero();
+    assertThat(errorHandlingLoads.get())
+        .as("... the error handling settings are loaded before the run starts")
+        .isEqualTo(1);
+    assertThat(usageDataProvidersClient.harvestingDateUpdates.get())
+        .as("... a run with initial items is a harvest, too")
+        .isEqualTo(1);
+    assertThat(vertx.deploymentIDs())
+        .as("... the run only finishes once the verticle is undeployed")
+        .doesNotContain(deploymentId);
+    assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
+    assertThat(workerVerticle.getParked()).as("... nothing was parked").isEmpty();
+  }
+
+  @Test
+  void testEmptyInitialItemsStartWithFetchList() {
+    final var fetchList = List.of(new FetchItem("PR", "2024-01-01", "2024-01-31"));
+    final var counterReportsClient =
+        new CounterReportsClientStub(Future.succeededFuture(fetchList));
+    final var workerVerticle =
+        new WorkerVerticle(
+            counterReportsClient,
+            new UsageDataProvidersClientStub(false),
+            "tenant",
+            usageDataProvider,
+            1,
+            loadErrorHandlingAsync(
+                Future.succeededFuture(
+                    new ErrorHandling().withMaxFailedAttempts(MAX_FAILED_ATTEMPTS))),
+            List.of());
+
+    final String deploymentId = deploy(workerVerticle).await();
+    workerVerticle.getFinished().await();
+
+    assertThat(counterReportsClient.fetchListRequests.get())
+        .as("... the fetch list was loaded once")
+        .isEqualTo(1);
+    assertThat(counterReportsClient.requestedMaxFailedAttempts.get())
+        .isEqualTo(MAX_FAILED_ATTEMPTS);
+    assertThat(WorkerVerticleITProviderLifecycle.FETCHED)
+        .as("... the items of the fetch list were fetched")
+        .containsExactlyElementsOf(fetchList);
+    assertThat(vertx.deploymentIDs()).doesNotContain(deploymentId);
+    assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
+  }
+
+  @Test
+  void testRunWithInitialItemsAbortedIfErrorHandlingCannotBeLoaded() {
+    final var counterReportsClient =
+        new CounterReportsClientStub(Future.succeededFuture(List.of()));
+    final var workerVerticle =
+        new WorkerVerticle(
+            counterReportsClient,
+            new UsageDataProvidersClientStub(false),
+            "tenant",
+            usageDataProvider,
+            1,
+            loadErrorHandlingAsync(
+                Future.failedFuture(new IllegalStateException(ERROR_HANDLING_FAILURE))),
+            List.of(new FetchItem("TR", "2025-01-01", "2025-01-31")));
+
+    deploy(workerVerticle).await();
+
+    assertThatThrownBy(workerVerticle.getFinished()::await).hasMessage(ERROR_HANDLING_FAILURE);
+    assertThat(WorkerVerticleITProviderLifecycle.FETCHED).as("... nothing was fetched").isEmpty();
+    assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
+  }
+
+  @Test
+  void testInitialItemsMustNotBeNull() {
+    final var counterReportsClient =
+        new CounterReportsClientStub(Future.succeededFuture(List.of()));
+    final var usageDataProvidersClient = new UsageDataProvidersClientStub(false);
+    final var errorHandlingLoader =
+        loadErrorHandlingAsync(Future.succeededFuture(new ErrorHandling()));
+
+    assertThatThrownBy(
+            () ->
+                new WorkerVerticle(
+                    counterReportsClient,
+                    usageDataProvidersClient,
+                    "tenant",
+                    usageDataProvider,
+                    1,
+                    errorHandlingLoader,
+                    null))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  void testGetParkedWhenNeverStarted() {
+    final var workerVerticle = createNeverStartedVerticle();
+
+    assertThat(workerVerticle.getParked())
+        .as("... a verticle that was never started has no parked items")
+        .isEmpty();
+  }
+
+  @Test
+  void testGetFinishedWhenNeverStarted() {
+    final var workerVerticle = createNeverStartedVerticle();
+
+    assertThat(workerVerticle.getFinished().failed())
+        .as("... a verticle that was never started can't finish")
+        .isTrue();
+  }
+
+  private WorkerVerticle createNeverStartedVerticle() {
+    return new WorkerVerticle(
+        new CounterReportsClientStub(Future.succeededFuture(List.of())),
+        new UsageDataProvidersClientStub(false),
+        "tenant",
+        usageDataProvider,
+        1,
+        loadErrorHandlingAsync(Future.succeededFuture(new ErrorHandling())));
   }
 
   @Test

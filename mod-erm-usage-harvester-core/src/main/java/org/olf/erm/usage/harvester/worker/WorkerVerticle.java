@@ -8,14 +8,17 @@ import io.vertx.core.Context;
 import io.vertx.core.Future;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 import java.util.Objects;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
+import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClient;
 import org.olf.erm.usage.harvester.client.ServiceEndpointFactory;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingDefaults;
+import org.olf.erm.usage.harvester.retry.ParkedItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +26,7 @@ import org.slf4j.LoggerFactory;
  * WorkerVerticle is a Vert.x Verticle responsible for fetching and uploading counter reports from a
  * specified usage data provider. It manages the lifecycle of the fetching and uploading process,
  * including handling failures, managing concurrency, and updating the usage data provider's state.
+ * A run starts with the provider's fetch list, or with the given initial items instead.
  */
 public class WorkerVerticle extends AbstractVerticle {
 
@@ -40,13 +44,14 @@ public class WorkerVerticle extends AbstractVerticle {
 
   private final LoggerContext logCtx;
 
-  private DefaultWorkerController controller;
+  private final List<FetchItem> initialItems;
+
+  // Written in start() on the Vert.x context, read by getParked() on the Quartz thread.
+  private volatile DefaultWorkerController controller;
 
   private ServiceEndpoint serviceEndpoint;
 
   /**
-   * Creates a new instance of WorkerVerticle with the specified dependencies.
-   *
    * @param counterReportsClient the client to retrieve counter reports
    * @param usageDataProvidersClient the client to update the usage data providers state
    * @param tenantId the tenants ID
@@ -63,11 +68,42 @@ public class WorkerVerticle extends AbstractVerticle {
       final UsageDataProvider usageDataProvider,
       final int initialConcurrency,
       final ErrorHandlingLoader errorHandlingLoader) {
+    this(
+        counterReportsClient,
+        usageDataProvidersClient,
+        tenantId,
+        usageDataProvider,
+        initialConcurrency,
+        errorHandlingLoader,
+        List.of());
+  }
+
+  /**
+   * @param counterReportsClient the client to retrieve counter reports
+   * @param usageDataProvidersClient the client to update the usage data providers state
+   * @param tenantId the tenants ID
+   * @param usageDataProvider the usage data provider itself, needed by the counter reports client
+   *     to create a fetch list
+   * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
+   *     parallel
+   * @param errorHandlingLoader loads the tenant's error handling settings
+   * @param initialItems the items to start with; if empty, the run starts with the provider's fetch
+   *     list
+   */
+  public WorkerVerticle(
+      final ExtCounterReportsClient counterReportsClient,
+      final ExtUsageDataProvidersClient usageDataProvidersClient,
+      final String tenantId,
+      final UsageDataProvider usageDataProvider,
+      final int initialConcurrency,
+      final ErrorHandlingLoader errorHandlingLoader,
+      final List<FetchItem> initialItems) {
     this.counterReportsClient = counterReportsClient;
     this.usageDataProvidersClient = usageDataProvidersClient;
     this.usageDataProvider = usageDataProvider;
     this.initialConcurrency = initialConcurrency;
     this.errorHandlingLoader = errorHandlingLoader;
+    this.initialItems = List.copyOf(initialItems);
 
     this.logCtx = new LoggerContext(tenantId, usageDataProvider.getLabel());
   }
@@ -82,12 +118,24 @@ public class WorkerVerticle extends AbstractVerticle {
 
       controller = new DefaultWorkerController(vertx, context, initialConcurrency, logCtx);
 
-      final var fetcher = configureFetcher(controller);
+      final var strategy = serviceEndpoint.getErrorHandlingStrategy(usageDataProvider);
+      final var errorHandler = FetcherErrorHandler.create(logCtx, controller, strategy);
       final var uploader = new Uploader(counterReportsClient, controller, logCtx);
-      final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
 
-      final var maxFailedAttempts = getMaxFailedAttempts();
-      orchestrator.startWith(maxFailedAttempts);
+      // the Fetcher needs maxFailedAttempts, so it can only be created once the settings are loaded
+      getMaxFailedAttempts()
+          .map(
+              maxFailedAttempts ->
+                  new Fetcher(
+                      counterReportsClient,
+                      usageDataProvider,
+                      serviceEndpoint,
+                      logCtx,
+                      errorHandler,
+                      maxFailedAttempts))
+          .map(fetcher -> new Orchestrator(fetcher, uploader, controller, logCtx))
+          .onSuccess(orchestrator -> orchestrator.startWith(initialItems))
+          .onFailure(controller::abort);
     } catch (RuntimeException e) {
       // Vert.x does not call stop() when start() fails
       closeServiceEndpoint();
@@ -106,20 +154,12 @@ public class WorkerVerticle extends AbstractVerticle {
     }
   }
 
-  private Fetcher configureFetcher(final WorkerController controller) {
-    final var strategy = serviceEndpoint.getErrorHandlingStrategy(usageDataProvider);
-    final var errorHandler = FetcherErrorHandler.create(logCtx, controller, strategy);
-    return new Fetcher(
-        counterReportsClient, usageDataProvider, serviceEndpoint, logCtx, errorHandler);
-  }
-
   /**
    * @return a future that completes when the processing of all queue items is finished
    */
   public Future<Void> getFinished() {
     if (controller == null) {
-      return Future.failedFuture(
-          "Called 'getFinished()' after instantiation error. This should not happen");
+      return Future.failedFuture("WorkerVerticle never started");
     }
 
     return controller
@@ -128,6 +168,14 @@ public class WorkerVerticle extends AbstractVerticle {
         .onSuccess(v -> LOGGER.info(logCtx.createMsg("Processing completed")))
         .onFailure(
             t -> LOGGER.error(logCtx.createMsg("Error during processing, {}", t.getMessage()), t));
+  }
+
+  /**
+   * @return an immutable snapshot of the parked items, or an empty list if the WorkerVerticle was
+   *     never started (e.g. the deployment failed)
+   */
+  public List<ParkedItem> getParked() {
+    return controller == null ? List.of() : controller.sealParked();
   }
 
   private Future<Integer> getMaxFailedAttempts() {

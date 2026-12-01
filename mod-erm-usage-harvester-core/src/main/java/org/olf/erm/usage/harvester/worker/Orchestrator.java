@@ -10,9 +10,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Drives a harvest run: determines which reports still need to be harvested, fetches them from the
- * provider and uploads them to storage. Queueing and ending the run are left to the {@link
- * WorkerController}.
+ * Drives a harvest run: determines which reports to harvest (the given initial items or the
+ * provider's fetch list), fetches them from the provider and uploads them to storage. Queueing and
+ * ending the run are left to the {@link WorkerController}.
  */
 final class Orchestrator {
 
@@ -44,27 +44,35 @@ final class Orchestrator {
   }
 
   /**
-   * By calling this function, the complete process of fetching the fetch items, fetching the
-   * reports and uploading the reports is triggered.
+   * Starts the run: fetches the reports for the initial items and uploads them. If there are no
+   * initial items, the run starts with the provider's fetch list instead. All items start with a
+   * retry count of 0. An empty fetch list ends the run, a failure loading it aborts the run.
    *
-   * @param maxFailedAttempts the maximum number of failed attempts before giving up.
+   * @param initialItems the items to start with; if empty, the provider's fetch list is loaded
    */
-  void startWith(final Future<Integer> maxFailedAttempts) {
-    maxFailedAttempts
-        .compose(fetcher::getFetchList)
-        .onSuccess(this::onFetchListSuccess)
-        .onFailure(this::onFetchListFailure);
+  void startWith(final List<FetchItem> initialItems) {
+    loadInitialItems(initialItems)
+        .onSuccess(this::onInitialItemsSuccess)
+        .onFailure(this::onInitialItemsFailure);
   }
 
-  private void onFetchListSuccess(final List<FetchItem> fetchItems) {
-    LOGGER.info(logCtx.createMsg("Succeeded fetching {} items", fetchItems.size()));
-    if (fetchItems.isEmpty()) {
+  private Future<List<QueueItem>> loadInitialItems(final List<FetchItem> initialItems) {
+    if (initialItems.isEmpty()) {
+      return fetcher.getFetchList().map(items -> QueueItem.createQueueItemList(items, 0));
+    }
+
+    LOGGER.info(logCtx.createMsg("Starting with {} given item(s)", initialItems.size()));
+    return Future.succeededFuture(QueueItem.createQueueItemList(initialItems, 0));
+  }
+
+  private void onInitialItemsSuccess(final List<QueueItem> queueItems) {
+    LOGGER.info(logCtx.createMsg("Succeeded loading {} items", queueItems.size()));
+    if (queueItems.isEmpty()) {
       controller.undeploy();
       return;
     }
 
-    final var newQueueItems = QueueItem.createQueueItemList(fetchItems, 0);
-    controller.enqueue(newQueueItems);
+    controller.enqueue(queueItems);
     controller.startQueueWith(this::dispatch);
   }
 
@@ -87,8 +95,8 @@ final class Orchestrator {
     return uploader.uploadReports(reports);
   }
 
-  private void onFetchListFailure(final Throwable throwable) {
-    LOGGER.error(logCtx.createMsg("Failed to fetch items"), throwable);
+  private void onInitialItemsFailure(final Throwable throwable) {
+    LOGGER.error(logCtx.createMsg("Failed to load items"), throwable);
     controller.abort(throwable);
   }
 }
