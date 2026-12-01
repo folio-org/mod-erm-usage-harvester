@@ -33,6 +33,7 @@ import com.github.tomakehurst.wiremock.http.Request;
 import com.github.tomakehurst.wiremock.http.ResponseDefinition;
 import com.github.tomakehurst.wiremock.junit.WireMockRule;
 import io.vertx.core.DeploymentOptions;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.Json;
 import io.vertx.core.json.JsonArray;
@@ -260,8 +261,8 @@ public class HarvestingIT {
 
   @After
   public void after(TestContext context) throws SchedulerException {
-    StdSchedulerFactory.getDefaultScheduler().clear();
     try {
+      StdSchedulerFactory.getDefaultScheduler().clear();
       waitForLeftoverHarvest(context);
     } finally {
       undeployHarvestWorkers(context);
@@ -617,7 +618,9 @@ public class HarvestingIT {
     VERTX.deploymentIDs().stream()
         .filter(id -> !id.equals(restVerticleId))
         .forEach(
-            id -> VERTX.undeploy(id).otherwiseEmpty().onComplete(context.asyncAssertSuccess()));
+            id ->
+                (VERTX.deploymentIDs().contains(id) ? VERTX.undeploy(id) : Future.succeededFuture())
+                    .onComplete(context.asyncAssertSuccess()));
   }
 
   private static void saveErrorHandling(ErrorHandling errorHandling) {
