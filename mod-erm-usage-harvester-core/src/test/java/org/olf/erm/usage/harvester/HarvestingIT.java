@@ -33,6 +33,7 @@ import com.github.tomakehurst.wiremock.http.Request;
 import com.github.tomakehurst.wiremock.http.ResponseDefinition;
 import com.github.tomakehurst.wiremock.junit.WireMockRule;
 import io.vertx.core.DeploymentOptions;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.Json;
 import io.vertx.core.json.JsonArray;
@@ -72,6 +73,7 @@ import org.folio.rest.persist.Criteria.Criteria;
 import org.folio.rest.persist.Criteria.Criterion;
 import org.folio.rest.persist.PostgresClient;
 import org.folio.rest.tools.utils.NetworkUtils;
+import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -97,6 +99,7 @@ public class HarvestingIT {
   private static final String ERROR_HANDLING_TABLE = "error_handling";
   private static final String HARVESTER_PATH = "/erm-usage-harvester";
   private static final String HARVESTER_START_PATH = "/erm-usage-harvester/start";
+  private static final long WAIT_TIMEOUT_MILLIS = 10000;
   private static final Map<String, List<UsageDataProvider>> TENANT_UDP_MAP = new HashMap<>();
 
   private static final String REPORTS_PATH = ExtCounterReportsClientImpl.PATH;
@@ -107,6 +110,7 @@ public class HarvestingIT {
   private static final ListAppender LIST_APPENDER = new ListAppender("listAppender");
 
   private static String okapiUrl;
+  private static String restVerticleId;
 
   @ClassRule
   public static PostgresContainerRule pgContainerRule =
@@ -204,7 +208,7 @@ public class HarvestingIT {
 
     VERTX
         .deployVerticle(RestVerticle.class.getName(), new DeploymentOptions().setConfig(cfg))
-        .onComplete(context.asyncAssertSuccess());
+        .onComplete(context.asyncAssertSuccess(id -> restVerticleId = id));
   }
 
   @AfterClass
@@ -255,45 +259,42 @@ public class HarvestingIT {
     LIST_APPENDER.clear(); // reset ListAppender
   }
 
+  @After
+  public void after(TestContext context) throws SchedulerException {
+    try {
+      StdSchedulerFactory.getDefaultScheduler().clear();
+      waitForLeftoverHarvest(context);
+    } finally {
+      undeployHarvestWorkers(context);
+    }
+  }
+
   @Test
   public void testNumberOfRequestsMadeForTenant(TestContext context) {
-    Async async = context.async();
-
     given().headers(OKAPI_HEADERS).get(okapiUrl + HARVESTER_START_PATH).then().statusCode(200);
 
-    VERTX.setPeriodic(
-        1000,
-        id -> {
-          if (VERTX.deploymentIDs().size() <= 1) {
-            context.verify(
-                v -> {
-                  serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
-                  serviceProviderARule.verify(
-                      1,
-                      getRequestedFor(urlPathEqualTo("/"))
-                          .withQueryParam("report", equalTo("JR1"))
-                          .withQueryParam("begin", equalTo("2020-01-01"))
-                          .withQueryParam("end", equalTo("2020-04-30")));
-                  serviceProviderBRule.verify(3, getRequestedFor(urlPathEqualTo("/")));
-                  serviceProviderBRule.verify(
-                      1,
-                      getRequestedFor(urlPathEqualTo("/"))
-                          .withQueryParam("report", equalTo("JR1"))
-                          .withQueryParam("begin", equalTo("2020-01-01"))
-                          .withQueryParam("end", equalTo("2020-04-30")));
-                  baseRule.verify(
-                      2,
-                      postRequestedFor(urlEqualTo(REPORTS_PATH))
-                          .withRequestBody(matchingJsonPath("$.report.month", equalTo("2020-03"))));
-                  baseRule.verify(28 * 2, postRequestedFor(urlEqualTo(REPORTS_PATH)));
-                  baseRule.verify(2, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
-                });
-            VERTX.cancelTimer(id);
-            async.complete();
-          }
-        });
+    waitForHarvestToFinish(context);
 
-    async.await(10000);
+    serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
+    serviceProviderARule.verify(
+        1,
+        getRequestedFor(urlPathEqualTo("/"))
+            .withQueryParam("report", equalTo("JR1"))
+            .withQueryParam("begin", equalTo("2020-01-01"))
+            .withQueryParam("end", equalTo("2020-04-30")));
+    serviceProviderBRule.verify(3, getRequestedFor(urlPathEqualTo("/")));
+    serviceProviderBRule.verify(
+        1,
+        getRequestedFor(urlPathEqualTo("/"))
+            .withQueryParam("report", equalTo("JR1"))
+            .withQueryParam("begin", equalTo("2020-01-01"))
+            .withQueryParam("end", equalTo("2020-04-30")));
+    baseRule.verify(
+        2,
+        postRequestedFor(urlEqualTo(REPORTS_PATH))
+            .withRequestBody(matchingJsonPath("$.report.month", equalTo("2020-03"))));
+    baseRule.verify(28 * 2, postRequestedFor(urlEqualTo(REPORTS_PATH)));
+    baseRule.verify(2, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
   }
 
   @Test
@@ -308,41 +309,28 @@ public class HarvestingIT {
         .then()
         .statusCode(200);
 
-    Async async = context.async();
-    VERTX.setPeriodic(
-        1000,
-        id -> {
-          if (VERTX.deploymentIDs().size() <= 1) {
-            context.verify(
-                v -> {
-                  serviceProviderARule.verify(3 + 12, getRequestedFor(urlPathEqualTo("/")));
-                  serviceProviderARule.verify(
-                      1,
-                      getRequestedFor(urlPathEqualTo("/"))
-                          .withQueryParam("report", equalTo("JR1"))
-                          .withQueryParam("begin", equalTo("2018-03-01"))
-                          .withQueryParam("end", equalTo("2018-03-31")));
-                  serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
-                  baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
-                  baseRule.verify(
-                      1,
-                      postRequestedFor(urlEqualTo(REPORTS_PATH))
-                          .withRequestBody(matchingJsonPath("$.report.month", equalTo("2020-03"))));
-                  baseRule.verify(
-                      1,
-                      postRequestedFor(urlEqualTo(REPORTS_PATH))
-                          .withRequestBody(matchingJsonPath("$.report", absent()))
-                          .withRequestBody(
-                              matchingJsonPath(
-                                  "$.failedReason", matching("Report not valid:.*2018-03"))));
-                  baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
-                });
-            VERTX.cancelTimer(id);
-            async.complete();
-          }
-        });
+    waitForHarvestToFinish(context);
 
-    async.await(10000);
+    serviceProviderARule.verify(3 + 12, getRequestedFor(urlPathEqualTo("/")));
+    serviceProviderARule.verify(
+        1,
+        getRequestedFor(urlPathEqualTo("/"))
+            .withQueryParam("report", equalTo("JR1"))
+            .withQueryParam("begin", equalTo("2018-03-01"))
+            .withQueryParam("end", equalTo("2018-03-31")));
+    serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
+    baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
+    baseRule.verify(
+        1,
+        postRequestedFor(urlEqualTo(REPORTS_PATH))
+            .withRequestBody(matchingJsonPath("$.report.month", equalTo("2020-03"))));
+    baseRule.verify(
+        1,
+        postRequestedFor(urlEqualTo(REPORTS_PATH))
+            .withRequestBody(matchingJsonPath("$.report", absent()))
+            .withRequestBody(
+                matchingJsonPath("$.failedReason", matching("Report not valid:.*2018-03"))));
+    baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
   }
 
   @Test
@@ -357,31 +345,18 @@ public class HarvestingIT {
         .then()
         .statusCode(200);
 
-    Async async = context.async();
-    VERTX.setPeriodic(
-        1000,
-        id -> {
-          if (VERTX.deploymentIDs().size() <= 1) {
-            context.verify(
-                v -> {
-                  serviceProviderARule.verify(
-                      moreThanOrExactly(3 + 12), getRequestedFor(urlPathEqualTo("/")));
-                  serviceProviderARule.verify(
-                      1,
-                      getRequestedFor(urlPathEqualTo("/"))
-                          .withQueryParam("report", equalTo("JR1"))
-                          .withQueryParam("begin", equalTo("2018-03-01"))
-                          .withQueryParam("end", equalTo("2018-03-31")));
-                  serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
-                  baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
-                  baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
-                });
-            VERTX.cancelTimer(id);
-            async.complete();
-          }
-        });
+    waitForHarvestToFinish(context, 30000);
 
-    async.await(30000);
+    serviceProviderARule.verify(moreThanOrExactly(3 + 12), getRequestedFor(urlPathEqualTo("/")));
+    serviceProviderARule.verify(
+        1,
+        getRequestedFor(urlPathEqualTo("/"))
+            .withQueryParam("report", equalTo("JR1"))
+            .withQueryParam("begin", equalTo("2018-03-01"))
+            .withQueryParam("end", equalTo("2018-03-31")));
+    serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
+    baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
+    baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
   }
 
   @Test
@@ -395,35 +370,23 @@ public class HarvestingIT {
         .then()
         .statusCode(200);
 
-    Async async = context.async();
-    VERTX.setPeriodic(
-        1000,
-        id -> {
-          if (VERTX.deploymentIDs().size() <= 1) {
-            context.verify(
-                v -> {
-                  serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
-                  serviceProviderARule.verify(
-                      1,
-                      getRequestedFor(urlPathEqualTo("/"))
-                          .withQueryParam("report", equalTo("JR1"))
-                          .withQueryParam("begin", equalTo("2018-01-01"))
-                          .withQueryParam("end", equalTo("2018-12-31")));
-                  serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
-                  baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
-                  baseRule.verify(
-                      28,
-                      postRequestedFor(urlEqualTo(REPORTS_PATH))
-                          .withRequestBody(matchingJsonPath("$.report", absent()))
-                          .withRequestBody(matchingJsonPath("$.failedReason")));
-                  baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
-                });
-            VERTX.cancelTimer(id);
-            async.complete();
-          }
-        });
+    waitForHarvestToFinish(context);
 
-    async.await(10000);
+    serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
+    serviceProviderARule.verify(
+        1,
+        getRequestedFor(urlPathEqualTo("/"))
+            .withQueryParam("report", equalTo("JR1"))
+            .withQueryParam("begin", equalTo("2018-01-01"))
+            .withQueryParam("end", equalTo("2018-12-31")));
+    serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
+    baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
+    baseRule.verify(
+        28,
+        postRequestedFor(urlEqualTo(REPORTS_PATH))
+            .withRequestBody(matchingJsonPath("$.report", absent()))
+            .withRequestBody(matchingJsonPath("$.failedReason")));
+    baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
   }
 
   @Test
@@ -455,74 +418,49 @@ public class HarvestingIT {
                                 .withCounterReports(reports)
                                 .withTotalRecords(reports.size())))));
 
-    Async async = context.async();
     given()
         .headers(OKAPI_HEADERS)
         .get(okapiUrl + HARVESTER_START_PATH + "/dcb0eec3-f63c-440b-adcd-acca2ec44f39")
         .then()
         .statusCode(200);
 
-    VERTX.setPeriodic(
-        1000,
-        id -> {
-          if (VERTX.deploymentIDs().size() <= 1) {
-            context.verify(
-                v -> {
-                  assertThat(
-                          LIST_APPENDER.getEvents().stream()
-                              .map(LogEvent::getMessage)
-                              .map(Message::getFormattedMessage))
-                      .anyMatch(msg -> msg.contains("No reports need to be fetched"));
-                  serviceProviderARule.verify(0, getRequestedFor(urlPathEqualTo("/")));
-                  baseRule.verify(1, getRequestedFor(urlPathEqualTo(REPORTS_PATH)));
-                  baseRule.verify(0, postRequestedFor(urlEqualTo(REPORTS_PATH)));
-                  baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
-                });
-            VERTX.cancelTimer(id);
-            async.complete();
-          }
-        });
+    waitForHarvestToFinish(context);
 
-    async.await(10000);
+    assertThat(
+            LIST_APPENDER.getEvents().stream()
+                .map(LogEvent::getMessage)
+                .map(Message::getFormattedMessage))
+        .anyMatch(msg -> msg.contains("No reports need to be fetched"));
+    serviceProviderARule.verify(0, getRequestedFor(urlPathEqualTo("/")));
+    baseRule.verify(1, getRequestedFor(urlPathEqualTo(REPORTS_PATH)));
+    baseRule.verify(0, postRequestedFor(urlEqualTo(REPORTS_PATH)));
+    baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
   }
 
   @Test
   public void testNumberOfRequestsMadeForProvider(TestContext context) {
-    Async async = context.async();
-
     given()
         .headers(OKAPI_HEADERS)
         .get(okapiUrl + HARVESTER_START_PATH + "/dcb0eec3-f63c-440b-adcd-acca2ec44f39")
         .then()
         .statusCode(200);
 
-    VERTX.setPeriodic(
-        1000,
-        id -> {
-          if (VERTX.deploymentIDs().size() <= 1) {
-            context.verify(
-                v -> {
-                  serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
-                  serviceProviderARule.verify(
-                      1,
-                      getRequestedFor(urlPathEqualTo("/"))
-                          .withQueryParam("report", equalTo("JR1"))
-                          .withQueryParam("begin", equalTo("2020-01-01"))
-                          .withQueryParam("end", equalTo("2020-04-30")));
-                  serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
-                  baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
-                  baseRule.verify(
-                      1,
-                      postRequestedFor(urlEqualTo(REPORTS_PATH))
-                          .withRequestBody(matchingJsonPath("$.report.month", equalTo("2020-03"))));
-                  baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
-                });
-            VERTX.cancelTimer(id);
-            async.complete();
-          }
-        });
+    waitForHarvestToFinish(context);
 
-    async.await(10000);
+    serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
+    serviceProviderARule.verify(
+        1,
+        getRequestedFor(urlPathEqualTo("/"))
+            .withQueryParam("report", equalTo("JR1"))
+            .withQueryParam("begin", equalTo("2020-01-01"))
+            .withQueryParam("end", equalTo("2020-04-30")));
+    serviceProviderBRule.verify(0, getRequestedFor(urlPathEqualTo("/")));
+    baseRule.verify(28, postRequestedFor(urlEqualTo(REPORTS_PATH)));
+    baseRule.verify(
+        1,
+        postRequestedFor(urlEqualTo(REPORTS_PATH))
+            .withRequestBody(matchingJsonPath("$.report.month", equalTo("2020-03"))));
+    baseRule.verify(1, putRequestedFor(urlMatching(PROVIDER_PATH + "/.*")));
   }
 
   @Test
@@ -580,7 +518,7 @@ public class HarvestingIT {
         context,
         () ->
             WorkerVerticleITProviderLifecycle.CLOSED.get() > 0
-                && VERTX.deploymentIDs().size() <= 1
+                && isHarvestFinished()
                 && !isJobScheduled(new JobKey(providerId, TENANT_A)));
   }
 
@@ -628,14 +566,41 @@ public class HarvestingIT {
         context,
         () ->
             !baseRule.findAll(getRequestedFor(urlPathEqualTo(REPORTS_PATH))).isEmpty()
-                && VERTX.deploymentIDs().size() <= 1);
+                && isHarvestFinished());
+  }
+
+  private static void waitForHarvestToFinish(TestContext context) {
+    waitForHarvestToFinish(context, WAIT_TIMEOUT_MILLIS);
+  }
+
+  /**
+   * Checks only once a second: /start answers before the worker is deployed, so an earlier check
+   * could find no worker yet and treat a harvest that has not started as finished.
+   */
+  private static void waitForHarvestToFinish(TestContext context, long timeoutMillis) {
+    waitUntil(context, 1000, timeoutMillis, HarvestingIT::isHarvestFinished);
+  }
+
+  private static void waitForLeftoverHarvest(TestContext context) {
+    if (!isHarvestFinished()) {
+      waitUntil(context, HarvestingIT::isHarvestFinished);
+    }
+  }
+
+  private static boolean isHarvestFinished() {
+    return VERTX.deploymentIDs().size() <= 1;
   }
 
   private static void waitUntil(TestContext context, BooleanSupplier condition) {
+    waitUntil(context, 100, WAIT_TIMEOUT_MILLIS, condition);
+  }
+
+  private static void waitUntil(
+      TestContext context, long intervalMillis, long timeoutMillis, BooleanSupplier condition) {
     Async async = context.async();
     long timerId =
         VERTX.setPeriodic(
-            100,
+            intervalMillis,
             id -> {
               if (condition.getAsBoolean()) {
                 VERTX.cancelTimer(id);
@@ -643,10 +608,19 @@ public class HarvestingIT {
               }
             });
     try {
-      async.await(10000);
+      async.await(timeoutMillis);
     } finally {
       VERTX.cancelTimer(timerId);
     }
+  }
+
+  private static void undeployHarvestWorkers(TestContext context) {
+    VERTX.deploymentIDs().stream()
+        .filter(id -> !id.equals(restVerticleId))
+        .forEach(
+            id ->
+                (VERTX.deploymentIDs().contains(id) ? VERTX.undeploy(id) : Future.succeededFuture())
+                    .onComplete(context.asyncAssertSuccess()));
   }
 
   private static void saveErrorHandling(ErrorHandling errorHandling) {
