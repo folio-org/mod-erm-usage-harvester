@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.FetchItem;
@@ -46,8 +47,8 @@ public class WorkerVerticle extends AbstractVerticle {
 
   private final List<FetchItem> initialItems;
 
-  // Written in start() on the Vert.x context, read by getParked() on the Quartz thread.
-  private volatile DefaultWorkerController controller;
+  // Set in start() on the Vert.x context, read by getParked() on the Quartz thread.
+  private final AtomicReference<DefaultWorkerController> controller = new AtomicReference<>();
 
   private ServiceEndpoint serviceEndpoint;
 
@@ -116,11 +117,12 @@ public class WorkerVerticle extends AbstractVerticle {
     try {
       updateUDPLastHarvestingDate();
 
-      controller = new DefaultWorkerController(vertx, context, initialConcurrency, logCtx);
+      final var ctrl = new DefaultWorkerController(vertx, context, initialConcurrency, logCtx);
+      controller.set(ctrl);
 
       final var strategy = serviceEndpoint.getErrorHandlingStrategy(usageDataProvider);
-      final var errorHandler = FetcherErrorHandler.create(logCtx, controller, strategy);
-      final var uploader = new Uploader(counterReportsClient, controller, logCtx);
+      final var errorHandler = FetcherErrorHandler.create(logCtx, ctrl, strategy);
+      final var uploader = new Uploader(counterReportsClient, ctrl, logCtx);
 
       // the Fetcher needs maxFailedAttempts, so it can only be created once the settings are loaded
       getMaxFailedAttempts()
@@ -133,9 +135,9 @@ public class WorkerVerticle extends AbstractVerticle {
                       logCtx,
                       errorHandler,
                       maxFailedAttempts))
-          .map(fetcher -> new Orchestrator(fetcher, uploader, controller, logCtx))
+          .map(fetcher -> new Orchestrator(fetcher, uploader, ctrl, logCtx))
           .onSuccess(orchestrator -> orchestrator.startWith(initialItems))
-          .onFailure(controller::abort);
+          .onFailure(ctrl::abort);
     } catch (RuntimeException e) {
       // Vert.x does not call stop() when start() fails
       closeServiceEndpoint();
@@ -158,12 +160,12 @@ public class WorkerVerticle extends AbstractVerticle {
    * @return a future that completes when the processing of all queue items is finished
    */
   public Future<Void> getFinished() {
-    if (controller == null) {
+    final var ctrl = controller.get();
+    if (ctrl == null) {
       return Future.failedFuture("WorkerVerticle never started");
     }
 
-    return controller
-        .getFinished()
+    return ctrl.getFinished()
         .future()
         .onSuccess(v -> LOGGER.info(logCtx.createMsg("Processing completed")))
         .onFailure(
@@ -175,7 +177,8 @@ public class WorkerVerticle extends AbstractVerticle {
    *     never started (e.g. the deployment failed)
    */
   public List<ParkedItem> getParked() {
-    return controller == null ? List.of() : controller.sealParked();
+    final var ctrl = controller.get();
+    return ctrl == null ? List.of() : ctrl.sealParked();
   }
 
   private Future<Integer> getMaxFailedAttempts() {
