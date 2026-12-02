@@ -54,14 +54,13 @@ class OrchestratorTest {
     controller = new TestWorkerController();
   }
 
+  private static Future<List<QueueItem>> queueItems(final List<FetchItem> fetchItems) {
+    return Future.succeededFuture(QueueItem.createList(fetchItems, 0));
+  }
+
   private Fetcher configureFetcher(final ExtCounterReportsClient counterReportsClient) {
     return new Fetcher(
-        counterReportsClient,
-        usageDataProvider,
-        null,
-        logCtx,
-        (t, qi) -> Collections.emptyList(),
-        1);
+        counterReportsClient, usageDataProvider, null, logCtx, (t, qi) -> Collections.emptyList());
   }
 
   @Test
@@ -71,17 +70,17 @@ class OrchestratorTest {
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
     final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
 
-    orchestrator.startWith(List.of());
+    orchestrator.startWith(queueItems(FETCH_LIST));
 
     assertThat(controller.queueItems)
         .as("... we got the correct number of items in the queue")
         .hasSameSizeAs(FETCH_LIST);
     assertThat(controller.queueItems)
-        .as("... the items of a regular run start with a retry count of 0")
+        .as("... the items keep their retry count")
         .extracting(QueueItem::retryCount)
         .containsOnly(0);
     assertThat(controller.startQueueWithWasCalled).as("... the queue was started").isTrue();
-    assertThat(controller.undeployWasCalled).as("... the queue was not undeployed").isFalse();
+    assertThat(controller.endWasCalled).as("... the run was not ended").isFalse();
     assertThat(controller.abortThrowable).isNull();
   }
 
@@ -92,13 +91,13 @@ class OrchestratorTest {
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
     final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
 
-    orchestrator.startWith(List.of());
+    orchestrator.startWith(queueItems(List.of()));
 
     assertThat(controller.queueItems)
         .as("... we got the correct number of items in the queue")
         .isEmpty();
     assertThat(controller.startQueueWithWasCalled).as("... the queue was not started").isFalse();
-    assertThat(controller.undeployWasCalled).as("... the queue was undeployed").isTrue();
+    assertThat(controller.endWasCalled).as("... the run was ended").isTrue();
     assertThat(controller.abortThrowable).isNull();
   }
 
@@ -109,33 +108,13 @@ class OrchestratorTest {
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
     final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
 
-    orchestrator.startWith(List.of());
+    orchestrator.startWith(Future.failedFuture(new IllegalStateException("loading failed")));
 
     assertThat(controller.queueItems)
         .as("... we got the correct number of items in the queue")
         .isEmpty();
     assertThat(controller.startQueueWithWasCalled).as("... the queue was not started").isFalse();
     assertThat(controller.abortThrowable).as("... the whole thing was aborted").isNotNull();
-  }
-
-  @Test
-  void testStartWithInitialItemsSkipsFetchList() {
-    final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var fetcher = configureFetcher(counterReportsClient);
-    final var uploader = new Uploader(counterReportsClient, controller, logCtx);
-    final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
-    final var initialItem = FETCH_LIST.getFirst();
-
-    orchestrator.startWith(List.of(initialItem));
-
-    assertThat(controller.queueItems)
-        .as("... exactly the initial items are queued, with a retry count of 0")
-        .containsExactly(new QueueItem(initialItem, 0));
-    assertThat(controller.startQueueWithWasCalled).as("... the queue was started").isTrue();
-    assertThat(counterReportsClient.fetchListCalls())
-        .as("... the fetch list was not loaded")
-        .hasValue(0);
-    assertThat(controller.abortThrowable).isNull();
   }
 
   @Test
@@ -147,11 +126,10 @@ class OrchestratorTest {
             usageDataProvider,
             new SingleReportServiceEndpoint(),
             logCtx,
-            (t, qi) -> Collections.emptyList(),
-            1);
+            (t, qi) -> Collections.emptyList());
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
     final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
-    orchestrator.startWith(List.of());
+    orchestrator.startWith(queueItems(FETCH_LIST));
 
     controller.abort("aborted while the fetch was running");
     final var dispatched = controller.queueCallback.apply(controller.queueItems.getFirst());

@@ -8,7 +8,6 @@ import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryNow
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.Throttle;
 import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -42,19 +41,7 @@ interface FetcherErrorHandler {
       final LoggerContext logCtx,
       final WorkerController controller,
       final ErrorHandlingStrategy strategy) {
-    return create(logCtx, controller, strategy, ClockProvider.getClock());
-  }
-
-  /**
-   * Like {@link #create(LoggerContext, WorkerController, ErrorHandlingStrategy)}, with the clock
-   * used to compute the due time of parked items. Only used for tests.
-   */
-  static FetcherErrorHandler create(
-      final LoggerContext logCtx,
-      final WorkerController controller,
-      final ErrorHandlingStrategy strategy,
-      final Clock clock) {
-    return new DefaultErrorHandler(logCtx, controller, strategy, clock);
+    return new DefaultErrorHandler(logCtx, controller, strategy);
   }
 
   class DefaultErrorHandler implements FetcherErrorHandler {
@@ -66,8 +53,6 @@ interface FetcherErrorHandler {
     private final WorkerController controller;
 
     private final ErrorHandlingStrategy strategy;
-
-    private final Clock clock;
 
     /** {@inheritDoc} */
     @Override
@@ -107,7 +92,7 @@ interface FetcherErrorHandler {
 
     private List<CounterReport> handleRetryNow(
         final List<FetchItem> items, final int retryCount, final QueueItem queueItem) {
-      final var queueItems = QueueItem.createQueueItemList(items, retryCount);
+      final var queueItems = QueueItem.createList(items, retryCount);
       LOGGER.info(logCtx.createMsg("Re-queueing {} item(s) for {}", queueItems.size(), queueItem));
       controller.enqueue(queueItems);
 
@@ -134,16 +119,25 @@ interface FetcherErrorHandler {
         final Duration delay,
         final String reason,
         final QueueItem queueItem) {
-      final var dueAt = Instant.now(clock).plus(delay);
-      final var queueItems = QueueItem.createQueueItemList(items, retryCount);
-      LOGGER.info(
-          logCtx.createMsg(
-              "Parking {} item(s) for {} until {}: {}",
-              queueItems.size(),
-              queueItem,
-              dueAt,
-              reason));
-      controller.park(queueItems, dueAt, reason);
+      final var dueAt = Instant.now(ClockProvider.getClock()).plus(delay);
+      final var queueItems = QueueItem.createList(items, retryCount);
+
+      if (controller.isAborted()) {
+        LOGGER.info(
+            logCtx.createMsg(
+                "Dropping {} item(s) for {}, since the harvester run was aborted",
+                queueItems.size(),
+                queueItem));
+      } else {
+        LOGGER.info(
+            logCtx.createMsg(
+                "Deferring {} item(s) for {} until {}: {}",
+                queueItems.size(),
+                queueItem,
+                dueAt,
+                reason));
+        controller.defer(queueItems, dueAt);
+      }
 
       return Collections.emptyList();
     }
@@ -151,12 +145,10 @@ interface FetcherErrorHandler {
     private DefaultErrorHandler(
         final LoggerContext logCtx,
         final WorkerController controller,
-        final ErrorHandlingStrategy strategy,
-        final Clock clock) {
+        final ErrorHandlingStrategy strategy) {
       this.logCtx = logCtx;
       this.controller = controller;
       this.strategy = strategy;
-      this.clock = clock;
     }
   }
 }

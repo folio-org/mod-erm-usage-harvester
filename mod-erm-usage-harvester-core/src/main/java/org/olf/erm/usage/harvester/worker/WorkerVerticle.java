@@ -1,7 +1,9 @@
 package org.olf.erm.usage.harvester.worker;
 
+import static java.util.Objects.requireNonNull;
 import static org.olf.erm.usage.harvester.ExceptionUtil.getMessageOrToString;
 import static org.olf.erm.usage.harvester.worker.WorkerController.DefaultWorkerController;
+import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import io.vertx.core.AbstractVerticle;
 import io.vertx.core.Context;
@@ -13,13 +15,11 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
-import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClient;
 import org.olf.erm.usage.harvester.client.ServiceEndpointFactory;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingDefaults;
-import org.olf.erm.usage.harvester.retry.ParkedItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,6 +28,9 @@ import org.slf4j.LoggerFactory;
  * specified usage data provider. It manages the lifecycle of the fetching and uploading process,
  * including handling failures, managing concurrency, and updating the usage data provider's state.
  * A run starts with the provider's fetch list, or with the given initial items instead.
+ *
+ * <p>The verticle doesn't undeploy itself: whoever deployed it undeploys it once {@link
+ * #getFinished()} has completed or failed, which closes the service endpoint in {@link #stop()}.
  */
 public class WorkerVerticle extends AbstractVerticle {
 
@@ -45,9 +48,10 @@ public class WorkerVerticle extends AbstractVerticle {
 
   private final LoggerContext logCtx;
 
-  private final List<FetchItem> initialItems;
+  private final FetchItemBatch initialItemsPassedIn;
 
-  // Set in start() on the Vert.x context, read by getParked() on the Quartz thread.
+  // Set in start() on the Vert.x context, read by getFinished() and deferredItems() on the Quartz
+  // thread.
   private final AtomicReference<DefaultWorkerController> controller = new AtomicReference<>();
 
   private ServiceEndpoint serviceEndpoint;
@@ -76,7 +80,7 @@ public class WorkerVerticle extends AbstractVerticle {
         usageDataProvider,
         initialConcurrency,
         errorHandlingLoader,
-        List.of());
+        FetchItemBatch.EMPTY);
   }
 
   /**
@@ -88,8 +92,8 @@ public class WorkerVerticle extends AbstractVerticle {
    * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
    *     parallel
    * @param errorHandlingLoader loads the tenant's error handling settings
-   * @param initialItems the items to start with; if empty, the run starts with the provider's fetch
-   *     list
+   * @param initialItemsPassedIn the items to fetch; if empty, the run starts with the provider's
+   *     fetch list
    */
   public WorkerVerticle(
       final ExtCounterReportsClient counterReportsClient,
@@ -98,13 +102,13 @@ public class WorkerVerticle extends AbstractVerticle {
       final UsageDataProvider usageDataProvider,
       final int initialConcurrency,
       final ErrorHandlingLoader errorHandlingLoader,
-      final List<FetchItem> initialItems) {
+      final FetchItemBatch initialItemsPassedIn) {
     this.counterReportsClient = counterReportsClient;
     this.usageDataProvidersClient = usageDataProvidersClient;
     this.usageDataProvider = usageDataProvider;
     this.initialConcurrency = initialConcurrency;
     this.errorHandlingLoader = errorHandlingLoader;
-    this.initialItems = List.copyOf(initialItems);
+    this.initialItemsPassedIn = requireNonNull(initialItemsPassedIn);
 
     this.logCtx = new LoggerContext(tenantId, usageDataProvider.getLabel());
   }
@@ -115,29 +119,31 @@ public class WorkerVerticle extends AbstractVerticle {
     serviceEndpoint = ServiceEndpointFactory.createServiceEndpoint(vertx, usageDataProvider);
 
     try {
-      updateUDPLastHarvestingDate();
+      // Only update the last harvesting date for regular harvesting runs, not for retry runs
+      if (initialItemsPassedIn.isEmpty()) {
+        updateUDPLastHarvestingDate();
+      }
 
-      final var ctrl = new DefaultWorkerController(vertx, context, initialConcurrency, logCtx);
+      final var ctrl = new DefaultWorkerController(vertx, initialConcurrency);
       controller.set(ctrl);
 
-      final var strategy = serviceEndpoint.getErrorHandlingStrategy(usageDataProvider);
-      final var errorHandler = FetcherErrorHandler.create(logCtx, ctrl, strategy);
       final var uploader = new Uploader(counterReportsClient, ctrl, logCtx);
+      final var errorHandler =
+          FetcherErrorHandler.create(
+              logCtx, ctrl, serviceEndpoint.getErrorHandlingStrategy(usageDataProvider));
+      final var fetcher =
+          new Fetcher(
+              counterReportsClient, usageDataProvider, serviceEndpoint, logCtx, errorHandler);
+      final var orchestrator = new Orchestrator(fetcher, uploader, ctrl, logCtx);
 
-      // the Fetcher needs maxFailedAttempts, so it can only be created once the settings are loaded
-      getMaxFailedAttempts()
-          .map(
-              maxFailedAttempts ->
-                  new Fetcher(
-                      counterReportsClient,
-                      usageDataProvider,
-                      serviceEndpoint,
-                      logCtx,
-                      errorHandler,
-                      maxFailedAttempts))
-          .map(fetcher -> new Orchestrator(fetcher, uploader, ctrl, logCtx))
-          .onSuccess(orchestrator -> orchestrator.startWith(initialItems))
-          .onFailure(ctrl::abort);
+      // Either use the passed in 'FetchItemBatch', otherwise retrieve it from the 'Fetcher'
+      final Future<List<QueueItem>> initialItems =
+          initialItemsPassedIn.isPresent()
+              ? Future.succeededFuture(QueueItem.createList(initialItemsPassedIn))
+              : getMaxFailedAttempts().flatMap(fetcher::getFetchList).map(QueueItem::createList);
+
+      // Starting the 'Orchestrator' means fetching the reports and uploading them
+      orchestrator.startWith(initialItems);
     } catch (RuntimeException e) {
       // Vert.x does not call stop() when start() fails
       closeServiceEndpoint();
@@ -157,7 +163,8 @@ public class WorkerVerticle extends AbstractVerticle {
   }
 
   /**
-   * @return a future that completes when the processing of all queue items is finished
+   * @return a future that completes when the processing of all queue items is finished, or fails
+   *     when the run was aborted; either way, the verticle is still deployed then
    */
   public Future<Void> getFinished() {
     final var ctrl = controller.get();
@@ -173,12 +180,12 @@ public class WorkerVerticle extends AbstractVerticle {
   }
 
   /**
-   * @return an immutable snapshot of the parked items, or an empty list if the WorkerVerticle was
-   *     never started (e.g. the deployment failed)
+   * @return a batch of the deferred items, or {@link FetchItemBatch#EMPTY} if the WorkerVerticle
+   *     was never started (e.g. the deployment failed)
    */
-  public List<ParkedItem> getParked() {
+  public FetchItemBatch deferredItems() {
     final var ctrl = controller.get();
-    return ctrl == null ? List.of() : ctrl.sealParked();
+    return ctrl == null ? FetchItemBatch.EMPTY : FetchItemBatch.of(ctrl.deferred());
   }
 
   private Future<Integer> getMaxFailedAttempts() {

@@ -5,7 +5,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
-import org.olf.erm.usage.harvester.retry.ParkedItem;
 
 /**
  * A {@link WorkerController} for tests. It doesn't run anything, it only records the calls it
@@ -21,13 +20,13 @@ final class TestWorkerController implements WorkerController {
 
   Function<QueueItem, Future<Void>> queueCallback;
 
-  boolean undeployWasCalled = false;
+  boolean endWasCalled = false;
 
   String abortMessage = "";
 
   Throwable abortThrowable;
 
-  final List<ParkCall> parkCalls = new ArrayList<>();
+  final List<DeferCall> deferCalls = new ArrayList<>();
 
   @Override
   public void enqueue(List<QueueItem> items) {
@@ -61,21 +60,20 @@ final class TestWorkerController implements WorkerController {
   }
 
   @Override
-  public Future<Void> undeploy() {
-    this.undeployWasCalled = true;
-    return Future.succeededFuture();
+  public void end() {
+    this.endWasCalled = true;
   }
 
   @Override
-  public void park(List<QueueItem> items, Instant dueAt, String reason) {
-    parkCalls.add(new ParkCall(items, dueAt, reason));
+  public void defer(List<QueueItem> items, Instant dueAt) {
+    deferCalls.add(new DeferCall(items, dueAt));
   }
 
   @Override
-  public List<ParkedItem> sealParked() {
+  public List<DeferredQueueItem> deferred() {
     return List.of();
   }
 
-  /** One recorded call of {@link #park(List, Instant, String)}. */
-  record ParkCall(List<QueueItem> items, Instant dueAt, String reason) {}
+  /** One recorded call of {@link #defer(List, Instant)}. */
+  record DeferCall(List<QueueItem> items, Instant dueAt) {}
 }

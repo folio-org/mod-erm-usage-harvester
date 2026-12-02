@@ -1,5 +1,7 @@
 package org.olf.erm.usage.harvester.endpoints;
 
+import static java.util.Objects.requireNonNull;
+
 import java.time.Duration;
 import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
@@ -14,28 +16,48 @@ public sealed interface ErrorHandlingResult {
    * @param items the items to retry
    * @param retryCount the retry counter for the items
    */
-  record Throttle(List<FetchItem> items, int retryCount) implements ErrorHandlingResult {}
+  record Throttle(List<FetchItem> items, int retryCount) implements ErrorHandlingResult {
+
+    public Throttle {
+      requireNonNull(items, "items cannot be null");
+    }
+  }
 
   /**
    * Retry to fetch the items
    *
    * @param items the items to retry
    */
-  record RetryNow(List<FetchItem> items) implements ErrorHandlingResult {}
+  record RetryNow(List<FetchItem> items) implements ErrorHandlingResult {
+
+    public RetryNow {
+      requireNonNull(items, "items cannot be null");
+    }
+  }
 
   /**
    * Contains the failed reports and also throttles the concurrency
    *
    * @param reports the failed reports
    */
-  record GiveUpSlowDown(List<CounterReport> reports) implements ErrorHandlingResult {}
+  record GiveUpSlowDown(List<CounterReport> reports) implements ErrorHandlingResult {
+
+    public GiveUpSlowDown {
+      requireNonNull(reports, "reports cannot be null");
+    }
+  }
 
   /**
    * Contains the failed reports, nothing else
    *
    * @param reports the failed reports
    */
-  record GiveUp(List<CounterReport> reports) implements ErrorHandlingResult {}
+  record GiveUp(List<CounterReport> reports) implements ErrorHandlingResult {
+
+    public GiveUp {
+      requireNonNull(reports, "reports cannot be null");
+    }
+  }
 
   /**
    * Retry to fetch the items later, in a separate retry run.
@@ -46,5 +68,12 @@ public sealed interface ErrorHandlingResult {
    * @param reason a short description for logs, e.g. the COUNTER code and message
    */
   record RetryLater(List<FetchItem> items, int retryCount, Duration delay, String reason)
-      implements ErrorHandlingResult {}
+      implements ErrorHandlingResult {
+
+    public RetryLater {
+      requireNonNull(items, "items cannot be null");
+      requireNonNull(delay, "delay cannot be null");
+      requireNonNull(reason, "reason cannot be null");
+    }
+  }
 }

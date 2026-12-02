@@ -5,7 +5,6 @@ import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 import io.vertx.core.Future;
 import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
-import org.olf.erm.usage.harvester.FetchItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -44,31 +43,19 @@ final class Orchestrator {
   }
 
   /**
-   * Starts the run: fetches the reports for the initial items and uploads them. If there are no
-   * initial items, the run starts with the provider's fetch list instead. All items start with a
-   * retry count of 0. An empty fetch list ends the run, a failure loading it aborts the run.
+   * Starts the run: fetches the reports for the initial items and uploads them. An empty list ends
+   * the run, a failure loading the items aborts the run.
    *
-   * @param initialItems the items to start with; if empty, the provider's fetch list is loaded
+   * @param initialItems the items to start with
    */
-  void startWith(final List<FetchItem> initialItems) {
-    loadInitialItems(initialItems)
-        .onSuccess(this::onInitialItemsSuccess)
-        .onFailure(this::onInitialItemsFailure);
-  }
-
-  private Future<List<QueueItem>> loadInitialItems(final List<FetchItem> initialItems) {
-    if (initialItems.isEmpty()) {
-      return fetcher.getFetchList().map(items -> QueueItem.createQueueItemList(items, 0));
-    }
-
-    LOGGER.info(logCtx.createMsg("Starting with {} given item(s)", initialItems.size()));
-    return Future.succeededFuture(QueueItem.createQueueItemList(initialItems, 0));
+  void startWith(final Future<List<QueueItem>> initialItems) {
+    initialItems.onSuccess(this::onInitialItemsSuccess).onFailure(this::onInitialItemsFailure);
   }
 
   private void onInitialItemsSuccess(final List<QueueItem> queueItems) {
     LOGGER.info(logCtx.createMsg("Succeeded loading {} items", queueItems.size()));
     if (queueItems.isEmpty()) {
-      controller.undeploy();
+      controller.end();
       return;
     }
 
