@@ -156,7 +156,7 @@ public class SchedulingUtilTest {
     PeriodicConfig config =
         new PeriodicConfig().withStartAt(startDate).withPeriodicInterval(PeriodicInterval.MONTHLY);
     assertCreateOrUpdateJob(config);
-    SchedulingUtil.deleteJob(TENANT);
+    SchedulingUtil.deletePeriodicJob(TENANT);
     assertThat(defaultScheduler.checkExists(jobKey)).isFalse();
     assertThat(defaultScheduler.checkExists(triggerKey)).isFalse();
   }
