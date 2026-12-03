@@ -1,6 +1,8 @@
 package org.olf.erm.usage.harvester.endpoints;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.vertx.core.Vertx;
 import io.vertx.core.net.ProxyOptions;
@@ -21,6 +23,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException.CounterExceptionDelivery;
 
 @SuppressWarnings("resource")
@@ -157,6 +161,45 @@ class ServiceEndpointTest {
     public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
       // no-op
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://h",
+        "HTTP://h/r5",
+        "https://h:65535/r5/",
+        "http://h:1",
+        "http://h:/r5",
+        "http://my_host/r5",
+        "http://[::1]:8080/r5",
+        "http://user:pw@h/r5"
+      })
+  void testRequireValidServiceUrlAccepts(String url) {
+    assertThatCode(() -> ServiceEndpoint.requireValidServiceUrl(url)).doesNotThrowAnyException();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://h:99999/r5",
+        "http://h:65536/r5",
+        "http://h:0/r5",
+        "http:///r5",
+        "http://:8080/r5",
+        "http://a b/r5",
+        "http://h/r5 ",
+        " http://h/r5",
+        "http://h/a|b",
+        "localhost",
+        "ftp://h/r5",
+        ""
+      })
+  void testRequireValidServiceUrlRejects(String url) {
+    assertThatThrownBy(() -> ServiceEndpoint.requireValidServiceUrl(url))
+        .isInstanceOf(InvalidServiceURLException.class)
+        .hasMessageStartingWith("Invalid Service URL: '")
+        .hasNoCause();
   }
 
   private static final String COUNTER_BODY = "{\"Code\":2010,\"Message\":\"Not Authorized\"}";

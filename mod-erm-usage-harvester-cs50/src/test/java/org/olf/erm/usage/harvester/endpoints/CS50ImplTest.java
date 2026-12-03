@@ -36,7 +36,9 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import org.apache.commons.lang3.StringUtils;
 import org.folio.rest.jaxrs.model.HarvestingConfig;
 import org.folio.rest.jaxrs.model.Report;
@@ -151,6 +153,58 @@ public class CS50ImplTest {
   @Test
   public void testConstructorWithoutVertxThrows() {
     assertThatThrownBy(() -> new CS50Impl(null, provider)).isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  public void testConstructorRejectsInvalidServiceUrl() {
+    provider.getHarvestingConfig().getSushiConfig().setServiceUrl("http://h:99999/r5");
+
+    assertCreationFails(
+        InvalidServiceURLException.class, "Invalid Service URL: 'http://h:99999/r5'");
+  }
+
+  @Test
+  public void testConstructorChecksServiceUrlBeforeProxyLookup() {
+    ProxySelector.setDefault(
+        new ProxySelector() {
+          @Override
+          public List<Proxy> select(URI uri) {
+            throw new AssertionError("proxy lookup");
+          }
+
+          @Override
+          public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {}
+        });
+    provider.getHarvestingConfig().getSushiConfig().setServiceUrl("http:///r5");
+
+    assertCreationFails(InvalidServiceURLException.class, "Invalid Service URL: 'http:///r5'");
+  }
+
+  @Test
+  public void testConstructorNamesMissingSetting() {
+    Map<String, Consumer<UsageDataProvider>> missingSettings =
+        Map.of(
+            "sushiCredentials", p -> p.setSushiCredentials(null),
+            "sushiCredentials.customerId", p -> p.getSushiCredentials().setCustomerId(null),
+            "harvestingConfig", p -> p.setHarvestingConfig(null),
+            "harvestingConfig.sushiConfig", p -> p.getHarvestingConfig().setSushiConfig(null),
+            "harvestingConfig.sushiConfig.serviceUrl",
+                p -> p.getHarvestingConfig().getSushiConfig().setServiceUrl(null));
+
+    missingSettings.forEach(
+        (path, removeSetting) -> {
+          provider = createTestProvider();
+          removeSetting.accept(provider);
+
+          assertCreationFails(NullPointerException.class, path + " is required");
+        });
+  }
+
+  private void assertCreationFails(Class<? extends Throwable> type, String message) {
+    assertThatThrownBy(() -> new CS50Impl(runTestOnContext.vertx(), provider))
+        .as(message)
+        .isInstanceOf(type)
+        .hasMessage(message);
   }
 
   @Test
