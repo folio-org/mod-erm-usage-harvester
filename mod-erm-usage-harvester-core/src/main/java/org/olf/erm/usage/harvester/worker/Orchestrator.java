@@ -1,5 +1,6 @@
 package org.olf.erm.usage.harvester.worker;
 
+import static org.olf.erm.usage.harvester.ExceptionUtil.getMessageOrToString;
 import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import io.vertx.core.Future;
@@ -63,10 +64,22 @@ final class Orchestrator {
     controller.startQueueWith(this::dispatch);
   }
 
+  /**
+   * Fetches and uploads the reports of one queue item. Any failure, including an exception thrown
+   * synchronously while fetching, results in a failed future and is logged, since the {@link
+   * WorkerController} does not look at the outcome.
+   */
   private Future<Void> dispatch(final QueueItem queueItem) {
-    return fetcher
-        .fetchReport(queueItem)
-        .compose(reports -> uploadUnlessAborted(reports, queueItem));
+    return Future.succeededFuture(queueItem)
+        .compose(fetcher::fetchReport)
+        .compose(reports -> uploadUnlessAborted(reports, queueItem))
+        .onFailure(t -> onDispatchFailure(t, queueItem));
+  }
+
+  private void onDispatchFailure(final Throwable throwable, final QueueItem queueItem) {
+    LOGGER.error(
+        logCtx.createMsg("Failed to process {}: {}", queueItem, getMessageOrToString(throwable)),
+        throwable);
   }
 
   private Future<Void> uploadUnlessAborted(

@@ -8,15 +8,23 @@ import io.vertx.core.Future;
 import io.vertx.core.json.Json;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.apache.logging.log4j.core.test.appender.ListAppender;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
+import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 
 /** Test class for {@link Orchestrator} */
@@ -36,7 +44,13 @@ class OrchestratorTest {
 
   private static LoggerContext logCtx;
 
+  private static final String LOGGER_NAME = Orchestrator.class.getName();
+
   private TestWorkerController controller;
+
+  private ListAppender listAppender;
+
+  private Level previousLevel;
 
   @BeforeAll
   static void setup() throws IOException {
@@ -52,6 +66,19 @@ class OrchestratorTest {
   @BeforeEach
   void beforeTest() {
     controller = new TestWorkerController();
+
+    listAppender = new ListAppender("orchestratorTest");
+    listAppender.start();
+    coreLogger().addAppender(listAppender);
+    previousLevel = coreLogger().getLevel();
+    Configurator.setLevel(LOGGER_NAME, Level.INFO);
+  }
+
+  @AfterEach
+  void afterTest() {
+    coreLogger().removeAppender(listAppender);
+    listAppender.stop();
+    Configurator.setLevel(LOGGER_NAME, previousLevel);
   }
 
   private static Future<List<QueueItem>> queueItems(final List<FetchItem> fetchItems) {
@@ -137,6 +164,108 @@ class OrchestratorTest {
     assertThat(dispatched.succeeded())
         .as("... the fetched report was discarded instead of uploaded")
         .isTrue();
+  }
+
+  @Test
+  void testDispatchFailureOfErrorHandlerIsLogged() {
+    final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
+    final var fetcher =
+        new Fetcher(
+            counterReportsClient,
+            usageDataProvider,
+            new FailingServiceEndpoint(),
+            logCtx,
+            (t, qi) -> {
+              new RetryLater(null, 1, Duration.ZERO, "invalid result");
+              return Collections.emptyList();
+            });
+    final var dispatch = dispatchFirstItemWith(fetcher, counterReportsClient);
+
+    assertThat(dispatch.dispatched().failed()).as("... the dispatch failed").isTrue();
+    assertThat(dispatch.dispatched().cause())
+        .as("... with the exception of the invalid result")
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("items cannot be null");
+    assertFailureLogged(dispatch.queueItem(), dispatch.dispatched().cause());
+  }
+
+  @Test
+  void testDispatchFailureOfSynchronousThrowIsLogged() {
+    final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
+    final var fetcher =
+        new Fetcher(
+            counterReportsClient,
+            usageDataProvider,
+            new ThrowingServiceEndpoint(),
+            logCtx,
+            (t, qi) -> Collections.emptyList());
+    final var dispatch = dispatchFirstItemWith(fetcher, counterReportsClient);
+
+    assertThat(dispatch.dispatched().failed())
+        .as("... the synchronous throw results in a failed dispatch")
+        .isTrue();
+    assertThat(dispatch.dispatched().cause())
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("thrown synchronously");
+    assertFailureLogged(dispatch.queueItem(), dispatch.dispatched().cause());
+  }
+
+  private Dispatch dispatchFirstItemWith(
+      final Fetcher fetcher, final TestCounterReportsClient counterReportsClient) {
+    final var uploader = new Uploader(counterReportsClient, controller, logCtx);
+    final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
+    orchestrator.startWith(queueItems(FETCH_LIST));
+
+    final var queueItem = controller.queueItems.getFirst();
+    return new Dispatch(queueItem, controller.queueCallback.apply(queueItem));
+  }
+
+  private void assertFailureLogged(final QueueItem queueItem, final Throwable cause) {
+    assertThat(listAppender.getEvents())
+        .as("... the failure is logged once as an error, with the queue item and the exception")
+        .filteredOn(event -> event.getLevel() == Level.ERROR)
+        .singleElement()
+        .satisfies(
+            event -> {
+              assertThat(event.getMessage().getFormattedMessage())
+                  .contains("Failed to process " + queueItem)
+                  .contains(cause.getMessage());
+              assertThat(event.getThrown()).isSameAs(cause);
+            });
+  }
+
+  private static Logger coreLogger() {
+    return (Logger) LogManager.getLogger(LOGGER_NAME);
+  }
+
+  private record Dispatch(QueueItem queueItem, Future<Void> dispatched) {}
+
+  private static class FailingServiceEndpoint implements ServiceEndpoint {
+
+    @Override
+    public Future<List<CounterReport>> fetchReport(
+        String report, String beginDate, String endDate) {
+      return Future.failedFuture("fetch failed");
+    }
+
+    @Override
+    public void close() {
+      // nothing to release
+    }
+  }
+
+  private static class ThrowingServiceEndpoint implements ServiceEndpoint {
+
+    @Override
+    public Future<List<CounterReport>> fetchReport(
+        String report, String beginDate, String endDate) {
+      throw new IllegalStateException("thrown synchronously");
+    }
+
+    @Override
+    public void close() {
+      // nothing to release
+    }
   }
 
   private static class SingleReportServiceEndpoint implements ServiceEndpoint {

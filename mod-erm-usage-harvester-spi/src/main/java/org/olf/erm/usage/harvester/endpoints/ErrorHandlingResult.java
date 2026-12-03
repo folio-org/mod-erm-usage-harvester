@@ -1,27 +1,18 @@
 package org.olf.erm.usage.harvester.endpoints;
 
+import static java.util.Objects.requireNonNull;
+
 import java.time.Duration;
 import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.olf.erm.usage.harvester.FetchItem;
-import org.slf4j.LoggerFactory;
 
 /** The different error handling results we can return, indicating how to react to them */
 public sealed interface ErrorHandlingResult {
 
-  private static void requireNonNull(Object obj, String message) {
-    if (obj == null) {
-      final var e = new NullPointerException(message);
-      LoggerFactory.getLogger(ErrorHandlingResult.class).warn(message, e);
-      throw e;
-    }
-  }
-
   private static void requireArgument(boolean condition, String message) {
     if (!condition) {
-      final var e = new IllegalArgumentException(message);
-      LoggerFactory.getLogger(ErrorHandlingResult.class).warn(message, e);
-      throw e;
+      throw new IllegalArgumentException(message);
     }
   }
 
