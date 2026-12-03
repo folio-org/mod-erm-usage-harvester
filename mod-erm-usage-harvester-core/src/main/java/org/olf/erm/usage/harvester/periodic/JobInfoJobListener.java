@@ -38,6 +38,10 @@ public class JobInfoJobListener extends JobListenerSupport {
 
   @Override
   public void jobWasExecuted(JobExecutionContext context, JobExecutionException jobException) {
+    if (isTriggerOnly(context)) {
+      return;
+    }
+
     JobDetail jobDetail = context.getJobDetail();
     String tenant = jobDetail.getKey().getGroup();
 
@@ -57,6 +61,10 @@ public class JobInfoJobListener extends JobListenerSupport {
 
   @Override
   public void jobToBeExecuted(JobExecutionContext context) {
+    if (isTriggerOnly(context)) {
+      return;
+    }
+
     JobDetail jobDetail = context.getJobDetail();
     String tenant = jobDetail.getKey().getGroup();
 
@@ -68,6 +76,16 @@ public class JobInfoJobListener extends JobListenerSupport {
       upsertJobInfo(newJobInfo.withStartedAt(context.getFireTime()).withNextStart(null), tenant);
     }
     upsertJobInfo(jobInfo.withStartedAt(null).withNextStart(context.getNextFireTime()), tenant);
+  }
+
+  /**
+   * A {@link HarvestRetryJob} or {@link HarvestDeferredStartJob} only starts a provider run, which
+   * gets its own job info. Without this check, it would be recorded as a provider job with the
+   * provider ID {@code retry::<providerId>} or {@code start::<providerId>}.
+   */
+  private static boolean isTriggerOnly(JobExecutionContext context) {
+    final var jobClass = context.getJobDetail().getJobClass();
+    return HarvestRetryJob.class.equals(jobClass) || HarvestDeferredStartJob.class.equals(jobClass);
   }
 
   private void upsertJobInfo(JobInfo jobInfo, String tenant) {

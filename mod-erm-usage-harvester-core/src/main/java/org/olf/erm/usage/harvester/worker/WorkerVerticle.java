@@ -24,10 +24,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * WorkerVerticle is a Vert.x Verticle responsible for fetching and uploading counter reports from a
- * specified usage data provider. It manages the lifecycle of the fetching and uploading process,
- * including handling failures, managing concurrency, and updating the usage data provider's state.
- * A run starts with the provider's fetch list, or with the given initial items instead.
+ * WorkerVerticle is a Vert.x Verticle responsible for downloading and uploading counter reports
+ * from a specified usage data provider. It manages the lifecycle of the downloading and uploading
+ * process, including handling failures, managing concurrency, and updating the usage data
+ * provider's state. A run starts with the provider's fetch list, or with the given initial items
+ * instead.
  *
  * <p>The verticle doesn't undeploy itself: whoever deployed it undeploys it once {@link
  * #getFinished()} has completed or failed, which closes the service endpoint in {@link #stop()}.
@@ -129,20 +130,20 @@ public class WorkerVerticle extends AbstractVerticle {
 
       final var uploader = new Uploader(counterReportsClient, ctrl, logCtx);
       final var errorHandler =
-          FetcherErrorHandler.create(
+          DownloadErrorHandler.create(
               logCtx, ctrl, serviceEndpoint.getErrorHandlingStrategy(usageDataProvider));
-      final var fetcher =
-          new Fetcher(
+      final var downloader =
+          new Downloader(
               counterReportsClient, usageDataProvider, serviceEndpoint, logCtx, errorHandler);
-      final var orchestrator = new Orchestrator(fetcher, uploader, ctrl, logCtx);
+      final var orchestrator = new Orchestrator(downloader, uploader, ctrl, logCtx);
 
-      // Either use the passed in 'FetchItemBatch', otherwise retrieve it from the 'Fetcher'
+      // Either use the passed in 'FetchItemBatch', otherwise retrieve it from the 'Downloader'
       final Future<List<QueueItem>> initialItems =
           initialItemsPassedIn.isPresent()
               ? Future.succeededFuture(QueueItem.createList(initialItemsPassedIn))
-              : getMaxFailedAttempts().flatMap(fetcher::getFetchList).map(QueueItem::createList);
+              : getMaxFailedAttempts().flatMap(downloader::getFetchList).map(QueueItem::createList);
 
-      // Starting the 'Orchestrator' means fetching the reports and uploading them
+      // Starting the 'Orchestrator' means downloading the reports and uploading them
       orchestrator.startWith(initialItems);
     } catch (RuntimeException e) {
       // Vert.x does not call stop() when start() fails

@@ -23,14 +23,14 @@ import org.olf.erm.usage.harvester.FetchItem;
 public interface ErrorHandlingStrategy {
 
   /**
-   * Handles the error on report fetching.
+   * Handles an error that occurred while downloading a report.
    *
    * @param fetchItem the fetch item to handle the error for
    * @param retryCount the number of retries already performed
    * @param t the {@link Throwable} to take care of
    * @return the error handling result
    */
-  ErrorHandlingResult handleFetchError(FetchItem fetchItem, int retryCount, Throwable t);
+  ErrorHandlingResult handleDownloadError(FetchItem fetchItem, int retryCount, Throwable t);
 
   /**
    * @return The current default error handling strategy. This will be removed as soon as {@link
@@ -46,6 +46,7 @@ public interface ErrorHandlingStrategy {
    */
   class DefaultErrorHandlingStrategy implements ErrorHandlingStrategy {
 
+    /** TODO (UIEUS-431): Replace with a more general retry limit */
     private static final int RETRY_COUNT_TOO_MANY_REQUESTS = 2;
 
     private final UsageDataProvider usageDataProvider;
@@ -56,7 +57,7 @@ public interface ErrorHandlingStrategy {
 
     /** Dispatches the error to the matching handler by its type. */
     @Override
-    public ErrorHandlingResult handleFetchError(
+    public ErrorHandlingResult handleDownloadError(
         final FetchItem fetchItem, final int retryCount, final Throwable t) {
       return switch (t) {
         case CounterApiException e -> handleCounterApiException(fetchItem, retryCount, e);
@@ -97,6 +98,7 @@ public interface ErrorHandlingStrategy {
       return handleInvalidReport(fetchItem, e);
     }
 
+    /** TODO (UIEUS-431): Remove this */
     private boolean isTooManyRequests(CounterApiException e) {
       return Integer.valueOf(429).equals(e.statusCode())
           || e.containsCode(TOO_MANY_REQUEST_ERROR_CODE)
@@ -107,6 +109,7 @@ public interface ErrorHandlingStrategy {
                           && x.message().toLowerCase(Locale.ROOT).contains(TOO_MANY_REQUEST_STR));
     }
 
+    /** TODO (UIEUS-431): Remove this */
     private ErrorHandlingResult handleTooManyRequests(
         final FetchItem fetchItem, final int retryCount, final Throwable t) {
       if (retryCount < RETRY_COUNT_TOO_MANY_REQUESTS) {

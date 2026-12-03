@@ -13,10 +13,27 @@ import org.olf.erm.usage.harvester.FetchItem;
  * @param items the items to fetch
  * @param retryCount the retry count of all items
  * @param dueAt the earliest point in time the items may be fetched; {@code null} for {@link #EMPTY}
+ *     and for the items a retry run starts with
  */
 public record FetchItemBatch(List<FetchItem> items, int retryCount, Instant dueAt) {
 
   static final FetchItemBatch EMPTY = new FetchItemBatch(List.of(), 0, null);
+
+  /**
+   * @return the empty retry item batch
+   */
+  public static FetchItemBatch empty() {
+    return EMPTY;
+  }
+
+  /**
+   * @param items the fetch items to be queued
+   * @param retryCount the overall retry count
+   * @return a batch of fetch items
+   */
+  public static FetchItemBatch of(final List<FetchItem> items, final int retryCount) {
+    return items.isEmpty() ? EMPTY : new FetchItemBatch(items, retryCount, null);
+  }
 
   /**
    * @param deferredItems the deferred queue items
@@ -51,7 +68,7 @@ public record FetchItemBatch(List<FetchItem> items, int retryCount, Instant dueA
   /**
    * @return {@code true} if the list of fetch items is empty, {@code false} otherwise
    */
-  boolean isEmpty() {
+  public boolean isEmpty() {
     return items.isEmpty();
   }
 
