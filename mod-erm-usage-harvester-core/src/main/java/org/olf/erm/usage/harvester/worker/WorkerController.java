@@ -70,11 +70,6 @@ interface WorkerController {
   void defer(List<QueueItem> items, Instant dueAt);
 
   /**
-   * TODO (MODEUSHARV-202): The consumer of the {@link WorkerVerticle} doesn't retrieve the list of
-   * {@link DeferredQueueItem}s yet. So they are not used yet, but they will be. See also <a
-   * href="https://github.com/folio-org/mod-erm-usage-harvester/pull/245/changes#r4755473374">this
-   * comment</a>.
-   *
    * @return an immutable snapshot of the deferred items, which are retried later in a separate run
    */
   List<DeferredQueueItem> deferred();

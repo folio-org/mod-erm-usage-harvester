@@ -16,6 +16,7 @@ import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
+import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,14 +31,15 @@ public class HarvestProviderJob extends AbstractHarvestJob {
   public void execute(final JobExecutionContext context) throws JobExecutionException {
     final String providerId;
     final String tenantId;
+    final Scheduler scheduler;
     final Context vertxContext;
     final Vertx vertx;
     final String okapiUrl;
     try {
       providerId = requireNonNull(getProviderId());
       tenantId = requireNonNull(getTenantId());
-      vertxContext =
-          requireNonNull((Context) context.getScheduler().getContext().get("vertxContext"));
+      scheduler = requireNonNull(context.getScheduler());
+      vertxContext = requireNonNull((Context) scheduler.getContext().get("vertxContext"));
       okapiUrl = requireNonNull(vertxContext.config().getString("okapiUrl"));
       vertx = requireNonNull(vertxContext.owner());
     } catch (SchedulerException | ClassCastException | NullPointerException e) {
@@ -45,7 +47,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     }
 
     try {
-      harvest(vertx, okapiUrl, tenantId, providerId);
+      harvest(scheduler, vertx, okapiUrl, tenantId, providerId);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new JobExecutionException(e);
@@ -56,10 +58,16 @@ public class HarvestProviderJob extends AbstractHarvestJob {
 
   /**
    * Harvests one provider: fetches it, runs a {@link WorkerVerticle} and waits until the run is
-   * over. Blocks the calling (Quartz) thread.
+   * over. Blocks the calling (Quartz) thread. A retry run starts with the job's retry items instead
+   * of the provider's fetch list. Items the run defers are scheduled for a retry once it is over,
+   * whether it succeeded or failed.
    */
-  private static void harvest(
-      final Vertx vertx, final String okapiUrl, final String tenantId, final String providerId)
+  private void harvest(
+      final Scheduler scheduler,
+      final Vertx vertx,
+      final String okapiUrl,
+      final String tenantId,
+      final String providerId)
       throws InterruptedException, ExecutionException {
     final var webClient = WebClientProvider.get(vertx);
     final var counterReportsClient = new ExtCounterReportsClientImpl(okapiUrl, tenantId, webClient);
@@ -80,7 +88,8 @@ public class HarvestProviderJob extends AbstractHarvestJob {
             tenantId,
             usageDataProvider,
             INITIAL_CONCURRENCY,
-            ctx -> ErrorHandlingPgUtil.get(ctx, tenantId));
+            ctx -> ErrorHandlingPgUtil.get(ctx, tenantId),
+            getInitialItems());
     final Future<String> deployedWorkerVerticle =
         vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER));
 
@@ -92,6 +101,9 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       workerVerticle.getFinished().toCompletionStage().toCompletableFuture().get();
     } finally {
       undeploy(vertx, deploymentId);
+      // After undeploying, so no item deferred late is missed
+      SchedulingUtil.scheduleRetryJob(
+          scheduler, tenantId, providerId, workerVerticle.deferredItems());
     }
   }
 

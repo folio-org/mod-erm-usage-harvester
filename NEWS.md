@@ -20,6 +20,7 @@
 * [MODEUSHARV-175](https://folio-org.atlassian.net/browse/MODEUSHARV-175) `WebClientProvider` no longer promises automatic eviction of cached clients and documents that they live for the JVM lifetime
 * [MODEUSHARV-199](https://folio-org.atlassian.net/browse/MODEUSHARV-199) Fix thread and memory leak: harvest runs no longer create extra Vert.x instances and endpoints release their HTTP clients when a run ends (*BREAKING* SPI change: `ServiceEndpointProvider.create` takes the `Vertx` instance to use, `ServiceEndpoint.close()` must be implemented); fetches cut off by an aborted run are no longer stored as failed reports
 * [MODEUSHARV-200](https://folio-org.atlassian.net/browse/MODEUSHARV-200) Add the `RetryLater` error handling result to the SPI: items can be deferred to a later run
+* [MODEUSHARV-202](https://folio-org.atlassian.net/browse/MODEUSHARV-202) Schedule a separate retry run for items a harvest run has deferred
 
 # 5.2.0
 * [MODEUSHARV-126](https://folio-org.atlassian.net/browse/MODEUSHARV-126) Migrate settings from `mod-configuration` to `mod-settings`
