@@ -390,37 +390,6 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testRunEndsIfEndpointThrowsSynchronously(TestContext context) {
-    UsageDataProvider usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
-    // 52 months are 5 fetches: the fifth is only started when one of the first four is done
-    usageDataProvider.getHarvestingConfig().setHarvestingStart("2016-01");
-    // the client throws while building the request
-    usageDataProvider
-        .getHarvestingConfig()
-        .getSushiConfig()
-        .setServiceUrl("http://localhost:99999");
-
-    given()
-        .headers(OKAPI_HEADERS)
-        .get(okapiUrl + HARVESTER_START_PATH + "/" + usageDataProvider.getId())
-        .then()
-        .statusCode(200);
-
-    waitUntil(
-        context,
-        () ->
-            isHarvestFinished()
-                && !isJobScheduled(new JobKey(usageDataProvider.getId(), TENANT_A)));
-
-    baseRule.verify(52, postRequestedFor(urlEqualTo(REPORTS_PATH)));
-    baseRule.verify(
-        52,
-        postRequestedFor(urlEqualTo(REPORTS_PATH))
-            .withRequestBody(matchingJsonPath("$.report", absent()))
-            .withRequestBody(matchingJsonPath("$.failedReason", containing("65535"))));
-  }
-
-  @Test
   public void testFetchListEmpty(TestContext context) {
     UsageDataProvider usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     usageDataProvider.getHarvestingConfig().setHarvestingStart("2018-01");

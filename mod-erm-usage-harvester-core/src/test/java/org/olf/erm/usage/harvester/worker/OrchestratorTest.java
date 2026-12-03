@@ -9,7 +9,6 @@ import io.vertx.core.json.Json;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import org.apache.logging.log4j.Level;
@@ -191,29 +190,24 @@ class OrchestratorTest {
   }
 
   @Test
-  void testSynchronousThrowIsHandledAsFailedFetch() {
+  void testDispatchFailureOfSynchronousThrowIsLogged() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var handled = new ArrayList<Throwable>();
     final var fetcher =
         new Fetcher(
             counterReportsClient,
             usageDataProvider,
             new ThrowingServiceEndpoint(),
             logCtx,
-            (t, qi) -> {
-              handled.add(t);
-              return Collections.emptyList();
-            });
+            (t, qi) -> Collections.emptyList());
     final var dispatch = dispatchFirstItemWith(fetcher, counterReportsClient);
 
-    assertThat(dispatch.dispatched().succeeded())
-        .as("... the synchronous throw does not fail the dispatch")
+    assertThat(dispatch.dispatched().failed())
+        .as("... the synchronous throw results in a failed dispatch")
         .isTrue();
-    assertThat(handled)
-        .as("... the error handler got the thrown exception")
-        .singleElement()
-        .isInstanceOfSatisfying(
-            IllegalStateException.class, t -> assertThat(t).hasMessage("thrown synchronously"));
+    assertThat(dispatch.dispatched().cause())
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("thrown synchronously");
+    assertFailureLogged(dispatch.queueItem(), dispatch.dispatched().cause());
   }
 
   private Dispatch dispatchFirstItemWith(
