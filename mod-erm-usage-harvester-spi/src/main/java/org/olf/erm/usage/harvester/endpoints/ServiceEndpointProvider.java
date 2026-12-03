@@ -29,6 +29,10 @@ public interface ServiceEndpointProvider {
    * @param vertx the Vert.x instance the endpoint runs on
    * @param provider the usage data provider to harvest
    * @return the service endpoint
+   * @throws InvalidServiceURLException if the implementation rejects the service URL, see {@link
+   *     ServiceEndpoint#requireValidServiceUrl(String)}
+   * @throws NullPointerException if {@code vertx} or {@code provider} is {@code null}, or if a
+   *     setting required by the implementation is missing
    */
   ServiceEndpoint create(Vertx vertx, UsageDataProvider provider);
 

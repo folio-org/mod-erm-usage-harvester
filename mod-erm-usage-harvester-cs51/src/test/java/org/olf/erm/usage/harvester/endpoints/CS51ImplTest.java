@@ -20,6 +20,7 @@ import static org.olf.erm.usage.harvester.endpoints.UnsupportedReportTypeExcepti
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.matching.RequestPatternBuilder;
+import io.vertx.core.json.Json;
 import io.vertx.junit5.RunTestOnContext;
 import io.vertx.junit5.VertxExtension;
 import io.vertx.junit5.VertxTestContext;
@@ -36,6 +37,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.folio.rest.jaxrs.model.HarvestingConfig;
 import org.folio.rest.jaxrs.model.SushiConfig;
@@ -46,6 +48,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException.CounterExceptionDelivery;
@@ -172,6 +175,83 @@ class CS51ImplTest {
     assertThatThrownBy(() -> new CS51Impl(vertx, invalidProvider))
         .isInstanceOf(InvalidServiceURLException.class)
         .hasMessage(String.format(MSG_INVALID_SERVICE_URL, serviceUrlStr));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"http://h:99999/r5", "http://h/a|b"})
+  void testConstructorRejectsInvalidServiceUrl(String serviceUrl) {
+    var invalidProvider = copyOfProvider();
+    invalidProvider.getHarvestingConfig().getSushiConfig().setServiceUrl(serviceUrl);
+
+    assertCreationFails(
+        invalidProvider,
+        InvalidServiceURLException.class,
+        "Invalid Service URL: '" + serviceUrl + "'");
+  }
+
+  @Test
+  void testConstructorChecksServiceUrlBeforeProxyLookup() {
+    var invalidProvider = copyOfProvider();
+    invalidProvider.getHarvestingConfig().getSushiConfig().setServiceUrl("http:///r5");
+    ProxySelector defaultProxySelector = ProxySelector.getDefault();
+    try {
+      ProxySelector.setDefault(
+          new ProxySelector() {
+            @Override
+            public List<Proxy> select(URI uri) {
+              throw new AssertionError("proxy lookup");
+            }
+
+            @Override
+            public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+              // no-op
+            }
+          });
+
+      assertCreationFails(
+          invalidProvider, InvalidServiceURLException.class, "Invalid Service URL: 'http:///r5'");
+    } finally {
+      ProxySelector.setDefault(defaultProxySelector);
+    }
+  }
+
+  private static Stream<Arguments> missingSettings() {
+    return Stream.of(
+        missingSetting("id", p -> p.setId(null)),
+        missingSetting("sushiCredentials", p -> p.setSushiCredentials(null)),
+        missingSetting(
+            "sushiCredentials.customerId", p -> p.getSushiCredentials().setCustomerId(null)),
+        missingSetting("harvestingConfig", p -> p.setHarvestingConfig(null)),
+        missingSetting(
+            "harvestingConfig.reportRelease", p -> p.getHarvestingConfig().setReportRelease(null)),
+        missingSetting(
+            "harvestingConfig.sushiConfig", p -> p.getHarvestingConfig().setSushiConfig(null)),
+        missingSetting(
+            "harvestingConfig.sushiConfig.serviceUrl",
+            p -> p.getHarvestingConfig().getSushiConfig().setServiceUrl(null)));
+  }
+
+  private static Arguments missingSetting(String path, Consumer<UsageDataProvider> removeSetting) {
+    return Arguments.of(path, removeSetting);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("missingSettings")
+  void testConstructorNamesMissingSetting(String path, Consumer<UsageDataProvider> removeSetting) {
+    var incompleteProvider = copyOfProvider();
+    removeSetting.accept(incompleteProvider);
+
+    assertCreationFails(incompleteProvider, NullPointerException.class, path + " is required");
+  }
+
+  private static UsageDataProvider copyOfProvider() {
+    return Json.decodeValue(Json.encode(provider), UsageDataProvider.class);
+  }
+
+  private static void assertCreationFails(
+      UsageDataProvider provider, Class<? extends Throwable> type, String message) {
+    var vertx = RUN_TEST_ON_CONTEXT.vertx();
+    assertThatThrownBy(() -> new CS51Impl(vertx, provider)).isInstanceOf(type).hasMessage(message);
   }
 
   @Test

@@ -3,6 +3,7 @@ package org.olf.erm.usage.harvester.endpoints;
 import static io.vertx.core.Future.failedFuture;
 import static java.util.Objects.requireNonNull;
 import static org.olf.erm.usage.harvester.endpoints.ServiceEndpoint.createReportHeaderException;
+import static org.olf.erm.usage.harvester.endpoints.ServiceEndpoint.requireValidServiceUrl;
 
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -30,14 +31,21 @@ class CS50Impl implements ServiceEndpoint {
 
   CS50Impl(Vertx vertx, UsageDataProvider provider) {
     this.vertx = requireNonNull(vertx);
-    requireNonNull(provider.getSushiCredentials());
-    requireNonNull(provider.getHarvestingConfig());
-    requireNonNull(provider.getHarvestingConfig().getSushiConfig());
-    requireNonNull(provider.getHarvestingConfig().getSushiConfig().getServiceUrl());
+    requireNonNull(provider.getSushiCredentials(), "sushiCredentials is required");
+    requireNonNull(provider.getHarvestingConfig(), "harvestingConfig is required");
+    requireNonNull(
+        provider.getHarvestingConfig().getSushiConfig(),
+        "harvestingConfig.sushiConfig is required");
+    String serviceUrl =
+        requireNonNull(
+            provider.getHarvestingConfig().getSushiConfig().getServiceUrl(),
+            "harvestingConfig.sushiConfig.serviceUrl is required");
+    requireValidServiceUrl(serviceUrl);
+    requireNonNull(
+        provider.getSushiCredentials().getCustomerId(), "sushiCredentials.customerId is required");
     this.provider = provider;
 
-    String baseUrl =
-        StringUtils.removeEnd(provider.getHarvestingConfig().getSushiConfig().getServiceUrl(), "/");
+    String baseUrl = StringUtils.removeEnd(serviceUrl, "/");
 
     String apiKey = provider.getSushiCredentials().getApiKey();
     String reqId = provider.getSushiCredentials().getRequestorId();
