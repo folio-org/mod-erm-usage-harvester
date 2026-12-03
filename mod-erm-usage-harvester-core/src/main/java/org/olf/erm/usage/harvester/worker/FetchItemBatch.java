@@ -24,6 +24,10 @@ public record FetchItemBatch(List<FetchItem> items, int retryCount, Instant dueA
    *     time among them
    */
   static FetchItemBatch of(final List<DeferredQueueItem> deferredItems) {
+    if (deferredItems.isEmpty()) {
+      return EMPTY;
+    }
+
     final var items = deferredItems.stream().map(DeferredQueueItem::item).toList();
     final var retryCount = getMaxRetryCount(deferredItems);
     final var dueAt = getLatestDueTime(deferredItems);
@@ -34,14 +38,14 @@ public record FetchItemBatch(List<FetchItem> items, int retryCount, Instant dueA
     return deferredItems.stream()
         .map(DeferredQueueItem::retryCount)
         .max(Integer::compare)
-        .orElse(0);
+        .orElseThrow();
   }
 
   private static Instant getLatestDueTime(final List<DeferredQueueItem> deferredItems) {
     return deferredItems.stream()
         .map(DeferredQueueItem::dueAt)
         .max(Comparator.naturalOrder())
-        .orElse(Instant.now());
+        .orElseThrow();
   }
 
   /**

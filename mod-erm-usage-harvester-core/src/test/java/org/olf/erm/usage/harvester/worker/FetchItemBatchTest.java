@@ -22,10 +22,21 @@ class FetchItemBatchTest {
     final var batch =
         FetchItemBatch.of(
             List.of(
-                new DeferredQueueItem(first, 3, later), new DeferredQueueItem(second, 1, DUE_AT)));
+                new DeferredQueueItem(first, 3, DUE_AT), new DeferredQueueItem(second, 1, later)));
 
     assertThat(batch.items()).as("... all items are in the batch").containsExactly(first, second);
     assertThat(batch.retryCount()).as("... the highest retry count is used").isEqualTo(3);
     assertThat(batch.dueAt()).as("... the batch is due when the last item is due").isEqualTo(later);
+  }
+
+  @Test
+  void testFetchItemBatchOfNoDeferredItems() {
+    final var batch = FetchItemBatch.of(List.of());
+
+    assertThat(batch)
+        .as("... the shared empty instance is returned")
+        .isSameAs(FetchItemBatch.EMPTY);
+    assertThat(batch.isEmpty()).as("... the batch is empty").isTrue();
+    assertThat(batch.isPresent()).as("... the batch is not present").isFalse();
   }
 }

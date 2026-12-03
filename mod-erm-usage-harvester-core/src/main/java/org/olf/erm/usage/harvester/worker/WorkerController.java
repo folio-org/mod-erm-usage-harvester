@@ -128,10 +128,10 @@ interface WorkerController {
       for (int i = 1; i <= maxConcurrency; i++) {
         startNextWith(callback);
       }
-      setTimerAndCheckIfQueueEmptyAndUndeploy();
+      setTimerAndEndRunWhenQueueIsEmpty();
     }
 
-    private void setTimerAndCheckIfQueueEmptyAndUndeploy() {
+    private void setTimerAndEndRunWhenQueueIsEmpty() {
       vertx.setPeriodic(
           5000,
           id -> {

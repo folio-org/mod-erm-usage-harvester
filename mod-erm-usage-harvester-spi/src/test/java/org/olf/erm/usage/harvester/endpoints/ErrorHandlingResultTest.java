@@ -1,5 +1,6 @@
 package org.olf.erm.usage.harvester.endpoints;
 
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 
@@ -14,7 +15,7 @@ import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryNow;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.Throttle;
 
-/** Test the null checks of the {@link ErrorHandlingResult} implementations. */
+/** Test the argument checks of the {@link ErrorHandlingResult} implementations. */
 class ErrorHandlingResultTest {
 
   private static final List<FetchItem> ITEMS =
@@ -32,6 +33,14 @@ class ErrorHandlingResultTest {
     assertThatNullPointerException()
         .isThrownBy(() -> new Throttle(null, 1))
         .withMessage("items cannot be null");
+  }
+
+  @Test
+  void testThrottleRetryCountCheck() {
+    assertThatNoException().isThrownBy(() -> new Throttle(ITEMS, 0));
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> new Throttle(ITEMS, -1))
+        .withMessage("retryCount cannot be negative");
   }
 
   @Test
@@ -70,5 +79,16 @@ class ErrorHandlingResultTest {
     assertThatNullPointerException()
         .isThrownBy(() -> new RetryLater(ITEMS, 1, DELAY, null))
         .withMessage("reason cannot be null");
+  }
+
+  @Test
+  void testRetryLaterRangeChecks() {
+    assertThatNoException().isThrownBy(() -> new RetryLater(ITEMS, 0, Duration.ZERO, REASON));
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> new RetryLater(ITEMS, -1, DELAY, REASON))
+        .withMessage("retryCount cannot be negative");
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> new RetryLater(ITEMS, 1, Duration.ofSeconds(-1), REASON))
+        .withMessage("delay cannot be negative");
   }
 }
