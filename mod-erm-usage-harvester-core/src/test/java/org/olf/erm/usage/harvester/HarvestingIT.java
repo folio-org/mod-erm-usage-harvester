@@ -430,7 +430,7 @@ public class HarvestingIT {
             LIST_APPENDER.getEvents().stream()
                 .map(LogEvent::getMessage)
                 .map(Message::getFormattedMessage))
-        .anyMatch(msg -> msg.contains("No reports need to be fetched"));
+        .anyMatch(msg -> msg.contains("No reports need to be downloaded"));
     serviceProviderARule.verify(0, getRequestedFor(urlPathEqualTo("/")));
     baseRule.verify(1, getRequestedFor(urlPathEqualTo(REPORTS_PATH)));
     baseRule.verify(0, postRequestedFor(urlEqualTo(REPORTS_PATH)));

@@ -23,14 +23,14 @@ import org.olf.erm.usage.harvester.FetchItem;
 public interface ErrorHandlingStrategy {
 
   /**
-   * Handles the error on report fetching.
+   * Handles an error that occurred while downloading a report.
    *
    * @param fetchItem the fetch item to handle the error for
    * @param retryCount the number of retries already performed
    * @param t the {@link Throwable} to take care of
    * @return the error handling result
    */
-  ErrorHandlingResult handleFetchError(FetchItem fetchItem, int retryCount, Throwable t);
+  ErrorHandlingResult handleDownloadError(FetchItem fetchItem, int retryCount, Throwable t);
 
   /**
    * @return The current default error handling strategy. This will be removed as soon as {@link
@@ -57,7 +57,7 @@ public interface ErrorHandlingStrategy {
 
     /** Dispatches the error to the matching handler by its type. */
     @Override
-    public ErrorHandlingResult handleFetchError(
+    public ErrorHandlingResult handleDownloadError(
         final FetchItem fetchItem, final int retryCount, final Throwable t) {
       return switch (t) {
         case CounterApiException e -> handleCounterApiException(fetchItem, retryCount, e);

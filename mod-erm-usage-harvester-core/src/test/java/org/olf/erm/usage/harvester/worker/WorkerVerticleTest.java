@@ -193,12 +193,12 @@ class WorkerVerticleTest {
   }
 
   @Test
-  void testFetchesCutOffByAbortAreNotUploaded() {
+  void testDownloadsCutOffByAbortAreNotUploaded() {
     usageDataProvider
         .getHarvestingConfig()
         .getSushiConfig()
         .setServiceType(WorkerVerticleITProviderAbort.SERVICE_TYPE);
-    // the first fetch is still running when the second one's 5 failed uploads abort the run
+    // the first download is still running when the second one's 5 failed uploads abort the run
     final var counterReportsClient =
         new CounterReportsClientStub(
             Future.succeededFuture(
@@ -221,7 +221,7 @@ class WorkerVerticleTest {
     assertThat(counterReportsClient.uploads.get())
         .as(
             "... only the reports that caused the abort were uploaded, nothing of the cut-off"
-                + " fetch")
+                + " download")
         .isEqualTo(WorkerVerticleITProviderAbort.REPORTS_PER_FETCH);
   }
 
