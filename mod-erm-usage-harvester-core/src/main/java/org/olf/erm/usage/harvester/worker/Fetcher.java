@@ -87,8 +87,9 @@ final class Fetcher {
   Future<List<CounterReport>> fetchReport(final QueueItem queueItem) {
     final var item = queueItem.item();
     LOGGER.info(logCtx.createMsg("processing {}", item));
-    return serviceEndpoint
-        .fetchReport(item.reportType(), item.begin(), item.end())
+    // compose: an exception thrown by the endpoint itself is handled like a failed fetch
+    return Future.succeededFuture(item)
+        .compose(i -> serviceEndpoint.fetchReport(i.reportType(), i.begin(), i.end()))
         .otherwise(t -> errorHandler.handleException(t, queueItem));
   }
 

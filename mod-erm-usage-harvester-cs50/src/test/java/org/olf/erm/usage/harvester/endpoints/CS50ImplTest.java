@@ -173,7 +173,9 @@ public class CS50ImplTest {
           }
 
           @Override
-          public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {}
+          public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+            // no-op
+          }
         });
     provider.getHarvestingConfig().getSushiConfig().setServiceUrl("http:///r5");
 
