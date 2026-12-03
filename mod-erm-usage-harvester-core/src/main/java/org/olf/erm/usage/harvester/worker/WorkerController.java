@@ -36,8 +36,8 @@ interface WorkerController {
   void startQueueWith(Function<QueueItem, Future<Void>> callback);
 
   /**
-   * Aborts the run: it fails with {@code cause}, no new fetches are started and results of fetches
-   * still running are discarded.
+   * Aborts the run: it fails with {@code cause}, no new downloads are started and results of
+   * downloads still running are discarded.
    *
    * @param cause the exception thrown
    */
@@ -51,7 +51,7 @@ interface WorkerController {
   void abort(String message);
 
   /**
-   * @return true once the run was aborted; results of fetches completing afterwards are discarded
+   * @return true once the run was aborted; results of downloads completing afterwards are discarded
    */
   boolean isAborted();
 

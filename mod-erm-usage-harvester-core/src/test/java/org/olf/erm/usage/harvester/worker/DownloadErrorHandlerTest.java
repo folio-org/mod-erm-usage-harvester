@@ -33,11 +33,11 @@ import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.olf.erm.usage.harvester.endpoints.TooManyRequestsException;
 
 /**
- * Tests for the {@link FetcherErrorHandler} implementation. This currently only tests the {@link
- * FetcherErrorHandler.DefaultErrorHandler} and will be replaced as soon as {@link ServiceEndpoint}
+ * Tests for the {@link DownloadErrorHandler} implementation. This currently only tests the {@link
+ * DownloadErrorHandler.DefaultErrorHandler} and will be replaced as soon as {@link ServiceEndpoint}
  * implementation specific error handling is in place.
  */
-class FetcherErrorHandlerTest {
+class DownloadErrorHandlerTest {
 
   private static final UsageDataProvider USAGE_DATA_PROVIDER;
 
@@ -76,11 +76,12 @@ class FetcherErrorHandlerTest {
   private static final ErrorHandlingStrategy RETRY_LATER_STRATEGY =
       (item, retryCount, t) -> new RetryLater(List.of(item), retryCount + 1, DELAY, REASON);
 
-  private static final String LOGGER_NAME = FetcherErrorHandler.DefaultErrorHandler.class.getName();
+  private static final String LOGGER_NAME =
+      DownloadErrorHandler.DefaultErrorHandler.class.getName();
 
   private TestWorkerController controller;
 
-  private FetcherErrorHandler handler;
+  private DownloadErrorHandler handler;
 
   private ListAppender listAppender;
 
@@ -91,11 +92,11 @@ class FetcherErrorHandlerTest {
   @BeforeEach
   void beforeTest() {
     controller = new TestWorkerController();
-    handler = FetcherErrorHandler.create(LOG_CTX, controller, STRATEGY);
+    handler = DownloadErrorHandler.create(LOG_CTX, controller, STRATEGY);
     previousClock = ClockProvider.getClock();
     ClockProvider.setClock(FIXED_CLOCK);
 
-    listAppender = new ListAppender("fetcherErrorHandlerTest");
+    listAppender = new ListAppender("downloadErrorHandlerTest");
     listAppender.start();
     coreLogger().addAppender(listAppender);
     previousLevel = coreLogger().getLevel();
@@ -186,7 +187,7 @@ class FetcherErrorHandlerTest {
   }
 
   @Test
-  void testDefaultFetcherErrorHandlerUsesToStringIfMessageIsNull() {
+  void testDefaultDownloadErrorHandlerUsesToStringIfMessageIsNull() {
     final var result = handler.handleException(new Exception(), QueueItem.of(FETCH_ITEM_DR, 0));
 
     assertThat(result)
@@ -196,7 +197,7 @@ class FetcherErrorHandlerTest {
   }
 
   @Test
-  void testDefaultFetcherErrorHandlerReturnsFailedReportPerMonth() {
+  void testDefaultDownloadErrorHandlerReturnsFailedReportPerMonth() {
     final var result =
         handler.handleException(
             new RuntimeException("Something went wrong"), QueueItem.of(FETCH_ITEM_DR, 0));
@@ -261,7 +262,7 @@ class FetcherErrorHandlerTest {
 
   @Test
   void testRetryLaterDefersTheItemWithDueTimeAndRetryCount() {
-    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+    final var retryHandler = DownloadErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
 
     final var result =
         retryHandler.handleException(
@@ -277,7 +278,7 @@ class FetcherErrorHandlerTest {
 
   @Test
   void testRetryLaterUsesTheRetryCountFromTheResult() {
-    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+    final var retryHandler = DownloadErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
 
     retryHandler.handleException(new RuntimeException("try later"), QueueItem.of(FETCH_ITEM_TR, 2));
 
@@ -292,7 +293,7 @@ class FetcherErrorHandlerTest {
     final var monthItems = FETCH_ITEM_DR.expand();
     final ErrorHandlingStrategy splittingStrategy =
         (item, retryCount, t) -> new RetryLater(item.expand(), retryCount + 1, DELAY, REASON);
-    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, splittingStrategy);
+    final var retryHandler = DownloadErrorHandler.create(LOG_CTX, controller, splittingStrategy);
 
     retryHandler.handleException(new RuntimeException("try later"), QueueItem.of(FETCH_ITEM_DR, 0));
 
@@ -303,7 +304,7 @@ class FetcherErrorHandlerTest {
 
   @Test
   void testRetryLaterAfterAbortDropsTheItems() {
-    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+    final var retryHandler = DownloadErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
     controller.abort("Run aborted");
 
     final var result =
@@ -325,7 +326,7 @@ class FetcherErrorHandlerTest {
   @Test
   void testRetryLaterForCounterApiExceptionIsLogged() {
     final var exception = CounterApiException.fromReportHeader("[{\"Code\":1011}]").orElseThrow();
-    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+    final var retryHandler = DownloadErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
 
     retryHandler.handleException(exception, QueueItem.of(FETCH_ITEM_TR, 0));
 

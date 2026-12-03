@@ -20,32 +20,32 @@ final class Orchestrator {
 
   private final LoggerContext logCtx;
 
-  private final Fetcher fetcher;
+  private final Downloader downloader;
 
   private final Uploader uploader;
 
   private final WorkerController controller;
 
   /**
-   * @param fetcher the helper responsible for fetching the item form the UDP
+   * @param downloader the helper responsible for downloading the item from the UDP
    * @param uploader the helper responsible for uploading the report to the storage
    * @param controller the worker controller
    * @param logCtx the logger context
    */
   Orchestrator(
-      final Fetcher fetcher,
+      final Downloader downloader,
       final Uploader uploader,
       final WorkerController controller,
       final LoggerContext logCtx) {
     this.logCtx = logCtx;
-    this.fetcher = fetcher;
+    this.downloader = downloader;
     this.uploader = uploader;
     this.controller = controller;
   }
 
   /**
-   * Starts the run: fetches the reports for the initial items and uploads them. An empty list ends
-   * the run, a failure loading the items aborts the run.
+   * Starts the run: downloads the reports for the initial items and uploads them. An empty list
+   * ends the run, a failure loading the items aborts the run.
    *
    * @param initialItems the items to start with
    */
@@ -65,13 +65,13 @@ final class Orchestrator {
   }
 
   /**
-   * Fetches and uploads the reports of one queue item. Any failure, including an exception thrown
-   * synchronously while fetching, results in a failed future and is logged, since the {@link
+   * Downloads and uploads the reports of one queue item. Any failure, including an exception thrown
+   * synchronously while downloading, results in a failed future and is logged, since the {@link
    * WorkerController} does not look at the outcome.
    */
   private Future<Void> dispatch(final QueueItem queueItem) {
     return Future.succeededFuture(queueItem)
-        .compose(fetcher::fetchReport)
+        .compose(downloader::downloadReport)
         .compose(reports -> uploadUnlessAborted(reports, queueItem))
         .onFailure(t -> onDispatchFailure(t, queueItem));
   }

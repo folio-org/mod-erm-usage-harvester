@@ -32,7 +32,7 @@ import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 class OrchestratorTest {
 
   /**
-   * We only use one month time spans here, to avoid {@link Fetcher#collapse(List)} being called.
+   * We only use one month time spans here, to avoid {@link Downloader#collapse(List)} being called.
    */
   private static final List<FetchItem> FETCH_LIST =
       List.of(
@@ -86,17 +86,17 @@ class OrchestratorTest {
     return Future.succeededFuture(QueueItem.createList(fetchItems, 0));
   }
 
-  private Fetcher configureFetcher(final ExtCounterReportsClient counterReportsClient) {
-    return new Fetcher(
+  private Downloader configureDownloader(final ExtCounterReportsClient counterReportsClient) {
+    return new Downloader(
         counterReportsClient, usageDataProvider, null, logCtx, (t, qi) -> Collections.emptyList());
   }
 
   @Test
   void testStartWithSuccessAndNonEmptyFetchList() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var fetcher = configureFetcher(counterReportsClient);
+    final var downloader = configureDownloader(counterReportsClient);
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
-    final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
+    final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
 
     orchestrator.startWith(queueItems(FETCH_LIST));
 
@@ -115,9 +115,9 @@ class OrchestratorTest {
   @Test
   void testStartWithSuccessAndEmptyFetchList() {
     final var counterReportsClient = new TestCounterReportsClient(Collections.emptyList());
-    final var fetcher = configureFetcher(counterReportsClient);
+    final var downloader = configureDownloader(counterReportsClient);
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
-    final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
+    final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
 
     orchestrator.startWith(queueItems(List.of()));
 
@@ -132,9 +132,9 @@ class OrchestratorTest {
   @Test
   void testStartWithFailure() {
     final var counterReportsClient = new TestCounterReportsClient(null);
-    final var fetcher = configureFetcher(counterReportsClient);
+    final var downloader = configureDownloader(counterReportsClient);
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
-    final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
+    final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
 
     orchestrator.startWith(Future.failedFuture(new IllegalStateException("loading failed")));
 
@@ -146,32 +146,32 @@ class OrchestratorTest {
   }
 
   @Test
-  void testReportsOfFetchCompletingAfterAbortAreNotUploaded() {
+  void testReportsOfDownloadCompletingAfterAbortAreNotUploaded() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var fetcher =
-        new Fetcher(
+    final var downloader =
+        new Downloader(
             counterReportsClient,
             usageDataProvider,
             new SingleReportServiceEndpoint(),
             logCtx,
             (t, qi) -> Collections.emptyList());
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
-    final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
+    final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
     orchestrator.startWith(queueItems(FETCH_LIST));
 
-    controller.abort("aborted while the fetch was running");
+    controller.abort("aborted while the download was running");
     final var dispatched = controller.queueCallback.apply(controller.queueItems.getFirst());
 
     assertThat(dispatched.succeeded())
-        .as("... the fetched report was discarded instead of uploaded")
+        .as("... the downloaded report was discarded instead of uploaded")
         .isTrue();
   }
 
   @Test
   void testDispatchFailureOfErrorHandlerIsLogged() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var fetcher =
-        new Fetcher(
+    final var downloader =
+        new Downloader(
             counterReportsClient,
             usageDataProvider,
             new FailingServiceEndpoint(),
@@ -180,7 +180,7 @@ class OrchestratorTest {
               new RetryLater(null, 1, Duration.ZERO, "invalid result");
               return Collections.emptyList();
             });
-    final var dispatch = dispatchFirstItemWith(fetcher, counterReportsClient);
+    final var dispatch = dispatchFirstItemWith(downloader, counterReportsClient);
 
     assertThat(dispatch.dispatched().failed()).as("... the dispatch failed").isTrue();
     assertThat(dispatch.dispatched().cause())
@@ -193,18 +193,14 @@ class OrchestratorTest {
   @Test
   void testSynchronousThrowIsHandledAsFailedFetch() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var handled = new ArrayList<Throwable>();
-    final var fetcher =
-        new Fetcher(
+    final var downloader =
+        new Downloader(
             counterReportsClient,
             usageDataProvider,
             new ThrowingServiceEndpoint(),
             logCtx,
-            (t, qi) -> {
-              handled.add(t);
-              return Collections.emptyList();
-            });
-    final var dispatch = dispatchFirstItemWith(fetcher, counterReportsClient);
+            (t, qi) -> Collections.emptyList());
+    final var dispatch = dispatchFirstItemWith(downloader, counterReportsClient);
 
     assertThat(dispatch.dispatched().succeeded())
         .as("... the synchronous throw does not fail the dispatch")
@@ -217,9 +213,9 @@ class OrchestratorTest {
   }
 
   private Dispatch dispatchFirstItemWith(
-      final Fetcher fetcher, final TestCounterReportsClient counterReportsClient) {
+      final Downloader downloader, final TestCounterReportsClient counterReportsClient) {
     final var uploader = new Uploader(counterReportsClient, controller, logCtx);
-    final var orchestrator = new Orchestrator(fetcher, uploader, controller, logCtx);
+    final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
     orchestrator.startWith(queueItems(FETCH_LIST));
 
     final var queueItem = controller.queueItems.getFirst();

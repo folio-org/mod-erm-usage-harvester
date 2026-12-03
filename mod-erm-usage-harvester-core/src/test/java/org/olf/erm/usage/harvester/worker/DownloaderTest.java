@@ -1,7 +1,7 @@
 package org.olf.erm.usage.harvester.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.olf.erm.usage.harvester.worker.Fetcher.collapse;
+import static org.olf.erm.usage.harvester.worker.Downloader.collapse;
 import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import com.google.common.io.Resources;
@@ -33,8 +33,8 @@ import org.olf.erm.usage.harvester.endpoints.InvalidReportException;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.olf.erm.usage.harvester.endpoints.TooManyRequestsException;
 
-/** Test class for {@link Fetcher}. */
-class FetcherTest {
+/** Test class for {@link Downloader}. */
+class DownloaderTest {
 
   private static final List<FetchItem> FETCH_LIST =
       List.of(
@@ -71,9 +71,9 @@ class FetcherTest {
     HANDLER_CALLS.clear();
   }
 
-  private static Fetcher configureFetcher(
+  private static Downloader configureDownloader(
       final ExtCounterReportsClient counterReportsClient, final ServiceEndpoint serviceEndpoint) {
-    return new Fetcher(
+    return new Downloader(
         counterReportsClient,
         USAGE_DATA_PROVIDER,
         serviceEndpoint,
@@ -87,9 +87,9 @@ class FetcherTest {
   @Test
   void testGetFetchListWithSuccess() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
-    final var fetcher = configureFetcher(counterReportsClient, null);
+    final var downloader = configureDownloader(counterReportsClient, null);
 
-    final var receivedFuture = fetcher.getFetchList(5);
+    final var receivedFuture = downloader.getFetchList(5);
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(receivedFuture.result())
         .as("... it contains the expected result")
@@ -99,18 +99,18 @@ class FetcherTest {
   @Test
   void testGetFetchListWithError() {
     final var counterReportsClient = new TestCounterReportsClient(null);
-    final var fetcher = configureFetcher(counterReportsClient, null);
+    final var downloader = configureDownloader(counterReportsClient, null);
 
-    final var receivedFuture = fetcher.getFetchList(5);
+    final var receivedFuture = downloader.getFetchList(5);
     assertThat(receivedFuture.failed()).as("... the future failed").isTrue();
   }
 
   @Test
-  void testFetchReportWithSuccess() {
+  void testDownloadReportWithSuccess() {
     final var serviceEndpoint = new TestServiceEndpoint(List.of(COUNTER_REPORT), null);
-    final var fetcher = configureFetcher(null, serviceEndpoint);
+    final var downloader = configureDownloader(null, serviceEndpoint);
 
-    final var receivedFuture = fetcher.fetchReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
+    final var receivedFuture = downloader.downloadReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(receivedFuture.result())
         .as("... it contains the expected result")
@@ -118,12 +118,12 @@ class FetcherTest {
   }
 
   @ParameterizedTest
-  @MethodSource("getTestFetchReportWithHandledErrorParameters")
-  void testFetchReportWithHandledError(final RuntimeException ex) {
+  @MethodSource("getTestDownloadReportWithHandledErrorParameters")
+  void testDownloadReportWithHandledError(final RuntimeException ex) {
     final var serviceEndpoint = new TestServiceEndpoint(null, ex);
-    final var fetcher = configureFetcher(null, serviceEndpoint);
+    final var downloader = configureDownloader(null, serviceEndpoint);
 
-    final var receivedFuture = fetcher.fetchReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
+    final var receivedFuture = downloader.downloadReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
 
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(HANDLER_CALLS)
@@ -151,7 +151,7 @@ class FetcherTest {
         new RuntimeException("Something went wrong"), new NoClassDefFoundError("org/example/Foo"));
   }
 
-  private static Stream<Arguments> getTestFetchReportWithHandledErrorParameters() {
+  private static Stream<Arguments> getTestDownloadReportWithHandledErrorParameters() {
     return Stream.of(
         Arguments.of(new TooManyRequestsException("Don't be too greedy")),
         Arguments.of(new InvalidReportException("Please be precise")),
