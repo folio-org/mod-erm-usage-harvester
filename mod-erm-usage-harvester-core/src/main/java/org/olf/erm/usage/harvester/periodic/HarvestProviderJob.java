@@ -17,8 +17,12 @@ import org.olf.erm.usage.harvester.worker.WorkerVerticle;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.SchedulerException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class HarvestProviderJob extends AbstractHarvestJob {
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(HarvestProviderJob.class);
 
   private static final int INITIAL_CONCURRENCY = 4;
 
@@ -81,8 +85,30 @@ public class HarvestProviderJob extends AbstractHarvestJob {
         vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER));
 
     // Block this Quartz thread until the Verticle is deployed and then until the harvest run is
-    // finished.
-    deployedWorkerVerticle.toCompletionStage().toCompletableFuture().get();
-    workerVerticle.getFinished().toCompletionStage().toCompletableFuture().get();
+    // finished. A failed deployment has already been rolled back by Vert.x: nothing to undeploy.
+    final String deploymentId =
+        deployedWorkerVerticle.toCompletionStage().toCompletableFuture().get();
+    try {
+      workerVerticle.getFinished().toCompletionStage().toCompletableFuture().get();
+    } finally {
+      undeploy(vertx, deploymentId);
+    }
+  }
+
+  /**
+   * Undeploys the {@link WorkerVerticle}, which closes its service endpoint, and waits for it.
+   * Never throws, so it doesn't hide why the run ended.
+   */
+  private static void undeploy(final Vertx vertx, final String deploymentId) {
+    try {
+      vertx.undeploy(deploymentId).toCompletionStage().toCompletableFuture().get();
+      LOGGER.info("Undeployed WorkerVerticle {}", deploymentId);
+    } catch (InterruptedException e) {
+      // The undeploy is under way, we just don't wait for it
+      LOGGER.warn("Interrupted while undeploying WorkerVerticle {}", deploymentId);
+      Thread.currentThread().interrupt();
+    } catch (ExecutionException e) {
+      LOGGER.error("Error during undeploying WorkerVerticle {}", deploymentId, e.getCause());
+    }
   }
 }

@@ -1,13 +1,17 @@
 package org.olf.erm.usage.harvester.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.olf.erm.usage.harvester.worker.OrchestratorTest.TestWorkerController;
+import static org.olf.erm.usage.harvester.worker.TestWorkerController.DeferCall;
 import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import com.google.common.io.Resources;
 import io.vertx.core.json.Json;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
@@ -19,8 +23,10 @@ import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.olf.erm.usage.harvester.ClockProvider;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException;
+import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;
 import org.olf.erm.usage.harvester.endpoints.InvalidReportException;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
@@ -58,6 +64,18 @@ class FetcherErrorHandlerTest {
   private static final ErrorHandlingStrategy STRATEGY =
       ErrorHandlingStrategy.create(USAGE_DATA_PROVIDER);
 
+  private static final Instant NOW = Instant.parse("2025-02-01T10:00:00Z");
+
+  private static final Clock FIXED_CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
+
+  private static final Duration DELAY = Duration.ofMinutes(30);
+
+  private static final String REASON = "Report Queued for Processing";
+
+  /** A strategy that answers every error with RetryLater for the failed item. */
+  private static final ErrorHandlingStrategy RETRY_LATER_STRATEGY =
+      (item, retryCount, t) -> new RetryLater(List.of(item), retryCount + 1, DELAY, REASON);
+
   private static final String LOGGER_NAME = FetcherErrorHandler.DefaultErrorHandler.class.getName();
 
   private TestWorkerController controller;
@@ -68,10 +86,14 @@ class FetcherErrorHandlerTest {
 
   private Level previousLevel;
 
+  private Clock previousClock;
+
   @BeforeEach
   void beforeTest() {
     controller = new TestWorkerController();
     handler = FetcherErrorHandler.create(LOG_CTX, controller, STRATEGY);
+    previousClock = ClockProvider.getClock();
+    ClockProvider.setClock(FIXED_CLOCK);
 
     listAppender = new ListAppender("fetcherErrorHandlerTest");
     listAppender.start();
@@ -85,6 +107,7 @@ class FetcherErrorHandlerTest {
     coreLogger().removeAppender(listAppender);
     listAppender.stop();
     Configurator.setLevel(LOGGER_NAME, previousLevel);
+    ClockProvider.setClock(previousClock);
   }
 
   @Test
@@ -234,6 +257,86 @@ class FetcherErrorHandlerTest {
         new InvalidReportException("Invalid report"), QueueItem.of(FETCH_ITEM_TR, 0));
 
     assertThat(loggedMessages()).noneMatch(msg -> msg.contains("COUNTER exception code(s)"));
+  }
+
+  @Test
+  void testRetryLaterDefersTheItemWithDueTimeAndRetryCount() {
+    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+
+    final var result =
+        retryHandler.handleException(
+            new RuntimeException("try later"), QueueItem.of(FETCH_ITEM_TR, 0));
+
+    assertThat(result).as("... no reports are returned").isEmpty();
+    assertThat(controller.deferCalls)
+        .as("... the item was added once, due after the delay, with an incremented retry count")
+        .containsExactly(new DeferCall(List.of(QueueItem.of(FETCH_ITEM_TR, 1)), NOW.plus(DELAY)));
+    assertThat(controller.queueItems).as("... nothing was re-enqueued").isEmpty();
+    assertThat(controller.concurrencyWasDisabled).as("... concurrency was not disabled").isFalse();
+  }
+
+  @Test
+  void testRetryLaterUsesTheRetryCountFromTheResult() {
+    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+
+    retryHandler.handleException(new RuntimeException("try later"), QueueItem.of(FETCH_ITEM_TR, 2));
+
+    assertThat(controller.deferCalls)
+        .singleElement()
+        .satisfies(
+            call -> assertThat(call.items()).containsExactly(QueueItem.of(FETCH_ITEM_TR, 3)));
+  }
+
+  @Test
+  void testRetryLaterAddsAllItemsInOneCall() {
+    final var monthItems = FETCH_ITEM_DR.expand();
+    final ErrorHandlingStrategy splittingStrategy =
+        (item, retryCount, t) -> new RetryLater(item.expand(), retryCount + 1, DELAY, REASON);
+    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, splittingStrategy);
+
+    retryHandler.handleException(new RuntimeException("try later"), QueueItem.of(FETCH_ITEM_DR, 0));
+
+    assertThat(controller.deferCalls)
+        .as("... all items were added in one call with the same due time")
+        .containsExactly(new DeferCall(QueueItem.createList(monthItems, 1), NOW.plus(DELAY)));
+  }
+
+  @Test
+  void testRetryLaterAfterAbortDropsTheItems() {
+    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+    controller.abort("Run aborted");
+
+    final var result =
+        retryHandler.handleException(
+            new RuntimeException("try later"), QueueItem.of(FETCH_ITEM_TR, 0));
+
+    assertThat(result).as("... no reports are returned").isEmpty();
+    assertThat(controller.deferCalls).as("... nothing was deferred").isEmpty();
+    assertThat(controller.queueItems).as("... nothing was re-enqueued").isEmpty();
+    assertThat(loggedMessages())
+        .as("... dropping the items is logged")
+        .anyMatch(
+            msg ->
+                msg.contains("Dropping 1 item(s)")
+                    && msg.contains("since the harvester run was aborted"))
+        .noneMatch(msg -> msg.contains("Deferring"));
+  }
+
+  @Test
+  void testRetryLaterForCounterApiExceptionIsLogged() {
+    final var exception = CounterApiException.fromReportHeader("[{\"Code\":1011}]").orElseThrow();
+    final var retryHandler = FetcherErrorHandler.create(LOG_CTX, controller, RETRY_LATER_STRATEGY);
+
+    retryHandler.handleException(exception, QueueItem.of(FETCH_ITEM_TR, 0));
+
+    assertThat(loggedMessages())
+        .as("... the outcome and the deferral are logged")
+        .anyMatch(
+            msg ->
+                msg.contains("COUNTER exception code(s) [1011]")
+                    && msg.contains("handled as RetryLater"))
+        .anyMatch(
+            msg -> msg.contains("Deferring 1 item(s)") && msg.contains(NOW.plus(DELAY).toString()));
   }
 
   private List<String> loggedMessages() {

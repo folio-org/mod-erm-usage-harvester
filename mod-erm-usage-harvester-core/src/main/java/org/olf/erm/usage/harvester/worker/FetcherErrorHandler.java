@@ -3,13 +3,17 @@ package org.olf.erm.usage.harvester.worker;
 import static org.olf.erm.usage.harvester.ExceptionUtil.getMessageOrToString;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.GiveUp;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.GiveUpSlowDown;
+import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryNow;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.Throttle;
 import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
+import org.olf.erm.usage.harvester.ClockProvider;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;
@@ -73,6 +77,8 @@ interface FetcherErrorHandler {
         case RetryNow(var items) -> handleRetryNow(items, 0, queueItem);
         case GiveUpSlowDown(var reports) -> handleGiveUpSlowDown(reports, queueItem);
         case GiveUp(var reports) -> handleGiveUp(reports, queueItem);
+        case RetryLater(var items, var retryCount, var delay, var reason) ->
+            handleRetryLater(items, retryCount, delay, reason, queueItem);
       };
     }
 
@@ -86,7 +92,7 @@ interface FetcherErrorHandler {
 
     private List<CounterReport> handleRetryNow(
         final List<FetchItem> items, final int retryCount, final QueueItem queueItem) {
-      final var queueItems = QueueItem.createQueueItemList(items, retryCount);
+      final var queueItems = QueueItem.createList(items, retryCount);
       LOGGER.info(logCtx.createMsg("Re-queueing {} item(s) for {}", queueItems.size(), queueItem));
       controller.enqueue(queueItems);
 
@@ -105,6 +111,35 @@ interface FetcherErrorHandler {
         final List<CounterReport> reports, final QueueItem queueItem) {
       LOGGER.info(logCtx.createMsg("Reports with errors to be uploaded for {}", queueItem));
       return reports;
+    }
+
+    private List<CounterReport> handleRetryLater(
+        final List<FetchItem> items,
+        final int retryCount,
+        final Duration delay,
+        final String reason,
+        final QueueItem queueItem) {
+      final var dueAt = Instant.now(ClockProvider.getClock()).plus(delay);
+      final var queueItems = QueueItem.createList(items, retryCount);
+
+      if (controller.isAborted()) {
+        LOGGER.info(
+            logCtx.createMsg(
+                "Dropping {} item(s) for {}, since the harvester run was aborted",
+                queueItems.size(),
+                queueItem));
+      } else {
+        LOGGER.info(
+            logCtx.createMsg(
+                "Deferring {} item(s) for {} until {}: {}",
+                queueItems.size(),
+                queueItem,
+                dueAt,
+                reason));
+        controller.defer(queueItems, dueAt);
+      }
+
+      return Collections.emptyList();
     }
 
     private DefaultErrorHandler(

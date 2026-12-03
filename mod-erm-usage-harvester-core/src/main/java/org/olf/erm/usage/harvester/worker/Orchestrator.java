@@ -1,18 +1,18 @@
 package org.olf.erm.usage.harvester.worker;
 
+import static org.olf.erm.usage.harvester.ExceptionUtil.getMessageOrToString;
 import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
 
 import io.vertx.core.Future;
 import java.util.List;
 import org.folio.rest.jaxrs.model.CounterReport;
-import org.olf.erm.usage.harvester.FetchItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Drives a harvest run: determines which reports still need to be harvested, fetches them from the
- * provider and uploads them to storage. Queueing and ending the run are left to the {@link
- * WorkerController}.
+ * Drives a harvest run: determines which reports to harvest (the given initial items or the
+ * provider's fetch list), fetches them from the provider and uploads them to storage. Queueing and
+ * ending the run are left to the {@link WorkerController}.
  */
 final class Orchestrator {
 
@@ -44,34 +44,42 @@ final class Orchestrator {
   }
 
   /**
-   * By calling this function, the complete process of fetching the fetch items, fetching the
-   * reports and uploading the reports is triggered.
+   * Starts the run: fetches the reports for the initial items and uploads them. An empty list ends
+   * the run, a failure loading the items aborts the run.
    *
-   * @param maxFailedAttempts the maximum number of failed attempts before giving up.
+   * @param initialItems the items to start with
    */
-  void startWith(final Future<Integer> maxFailedAttempts) {
-    maxFailedAttempts
-        .compose(fetcher::getFetchList)
-        .onSuccess(this::onFetchListSuccess)
-        .onFailure(this::onFetchListFailure);
+  void startWith(final Future<List<QueueItem>> initialItems) {
+    initialItems.onSuccess(this::onInitialItemsSuccess).onFailure(this::onInitialItemsFailure);
   }
 
-  private void onFetchListSuccess(final List<FetchItem> fetchItems) {
-    LOGGER.info(logCtx.createMsg("Succeeded fetching {} items", fetchItems.size()));
-    if (fetchItems.isEmpty()) {
-      controller.undeploy();
+  private void onInitialItemsSuccess(final List<QueueItem> queueItems) {
+    LOGGER.info(logCtx.createMsg("Succeeded loading {} items", queueItems.size()));
+    if (queueItems.isEmpty()) {
+      controller.end();
       return;
     }
 
-    final var newQueueItems = QueueItem.createQueueItemList(fetchItems, 0);
-    controller.enqueue(newQueueItems);
+    controller.enqueue(queueItems);
     controller.startQueueWith(this::dispatch);
   }
 
+  /**
+   * Fetches and uploads the reports of one queue item. Any failure, including an exception thrown
+   * synchronously while fetching, results in a failed future and is logged, since the {@link
+   * WorkerController} does not look at the outcome.
+   */
   private Future<Void> dispatch(final QueueItem queueItem) {
-    return fetcher
-        .fetchReport(queueItem)
-        .compose(reports -> uploadUnlessAborted(reports, queueItem));
+    return Future.succeededFuture(queueItem)
+        .compose(fetcher::fetchReport)
+        .compose(reports -> uploadUnlessAborted(reports, queueItem))
+        .onFailure(t -> onDispatchFailure(t, queueItem));
+  }
+
+  private void onDispatchFailure(final Throwable throwable, final QueueItem queueItem) {
+    LOGGER.error(
+        logCtx.createMsg("Failed to process {}: {}", queueItem, getMessageOrToString(throwable)),
+        throwable);
   }
 
   private Future<Void> uploadUnlessAborted(
@@ -87,8 +95,8 @@ final class Orchestrator {
     return uploader.uploadReports(reports);
   }
 
-  private void onFetchListFailure(final Throwable throwable) {
-    LOGGER.error(logCtx.createMsg("Failed to fetch items"), throwable);
+  private void onInitialItemsFailure(final Throwable throwable) {
+    LOGGER.error(logCtx.createMsg("Failed to load items"), throwable);
     controller.abort(throwable);
   }
 }

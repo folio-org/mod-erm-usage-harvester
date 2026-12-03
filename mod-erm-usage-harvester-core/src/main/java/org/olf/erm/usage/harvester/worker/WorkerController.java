@@ -1,21 +1,20 @@
 package org.olf.erm.usage.harvester.worker;
 
-import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.olf.erm.usage.harvester.FetchItem;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Manages a harvest run of a {@link WorkerVerticle}: its queue, its concurrency and how it ends
- * (completing, aborting, undeploying the Verticle).
+ * (completing or aborting). Undeploying the {@link WorkerVerticle} is up to whoever deployed it.
  */
 interface WorkerController {
 
@@ -57,23 +56,32 @@ interface WorkerController {
   boolean isAborted();
 
   /**
-   * Ends the run: clears the queue and undeploys the {@link WorkerVerticle} this controller belongs
-   * to. Once undeploying has finished, the run is completed unless it was aborted.
-   *
-   * @return a future that completes once undeploying has finished; it never fails, an undeploy
-   *     failure is only logged
+   * Ends the run: clears the queue and completes the run, unless it was aborted. Deferred items are
+   * kept. Undeploying the {@link WorkerVerticle} is up to whoever deployed it.
    */
-  Future<Void> undeploy();
+  void end();
+
+  /**
+   * Adds items to the list of {@link DeferredQueueItem}s
+   *
+   * @param items the queue items to retry, with the retry count they get in the retry run
+   * @param dueAt the earliest point in time the items may be retried
+   */
+  void defer(List<QueueItem> items, Instant dueAt);
+
+  /**
+   * TODO (MODEUSHARV-202): The consumer of the {@link WorkerVerticle} doesn't retrieve the list of
+   * {@link DeferredQueueItem}s yet. So they are not used yet, but they will be. See also <a
+   * href="https://github.com/folio-org/mod-erm-usage-harvester/pull/245/changes#r4755473374">this
+   * comment</a>.
+   *
+   * @return an immutable snapshot of the deferred items, which are retried later in a separate run
+   */
+  List<DeferredQueueItem> deferred();
 
   final class DefaultWorkerController implements WorkerController {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultWorkerController.class);
-
-    private final LoggerContext logCtx;
-
     private final Vertx vertx;
-
-    private final Context context;
 
     private int maxConcurrency;
 
@@ -85,31 +93,26 @@ interface WorkerController {
 
     private final AtomicBoolean aborted;
 
+    private final List<DeferredQueueItem> deferred;
+
     /**
      * @param vertx the entry point to the Vert.x core
-     * @param context the Vert.x context
      * @param initialConcurrency the initial concurrency
-     * @param logCtx the logger context
      */
-    DefaultWorkerController(
-        final Vertx vertx,
-        final Context context,
-        final int initialConcurrency,
-        final LoggerContext logCtx) {
-      this.logCtx = logCtx;
+    DefaultWorkerController(final Vertx vertx, final int initialConcurrency) {
       this.vertx = vertx;
-      this.context = context;
       this.maxConcurrency = initialConcurrency;
 
       this.currentTasks = new AtomicInteger(0);
       this.queue = new LinkedBlockingQueue<>();
       this.finished = Promise.promise();
       this.aborted = new AtomicBoolean(false);
+      this.deferred = new ArrayList<>();
     }
 
     /** {@inheritDoc} */
     @Override
-    public void enqueue(List<QueueItem> items) {
+    public void enqueue(final List<QueueItem> items) {
       queue.addAll(items);
     }
 
@@ -125,16 +128,16 @@ interface WorkerController {
       for (int i = 1; i <= maxConcurrency; i++) {
         startNextWith(callback);
       }
-      setTimerAndCheckIfQueueEmptyAndUndeploy();
+      setTimerAndEndRunWhenQueueIsEmpty();
     }
 
-    private void setTimerAndCheckIfQueueEmptyAndUndeploy() {
+    private void setTimerAndEndRunWhenQueueIsEmpty() {
       vertx.setPeriodic(
           5000,
           id -> {
             if (queue.isEmpty() && currentTasks.get() == 0) {
               vertx.cancelTimer(id);
-              undeploy();
+              end();
             }
           });
     }
@@ -161,16 +164,18 @@ interface WorkerController {
 
     /** {@inheritDoc} */
     @Override
-    public void abort(Throwable cause) {
+    public void abort(final Throwable cause) {
       aborted.set(true);
-      undeploy().onComplete(ar -> finished.tryFail(cause));
+      end();
+      finished.tryFail(cause);
     }
 
     /** {@inheritDoc} */
     @Override
-    public void abort(String message) {
+    public void abort(final String message) {
       aborted.set(true);
-      undeploy().onComplete(ar -> finished.tryFail(message));
+      end();
+      finished.tryFail(message);
     }
 
     /** {@inheritDoc} */
@@ -181,31 +186,26 @@ interface WorkerController {
 
     /** {@inheritDoc} */
     @Override
-    public Future<Void> undeploy() {
+    public void end() {
       queue.clear();
-      final var undeployed = undeployVerticleIfDeployed();
-
-      // Wait for 'undeploy(...)' to complete before completing 'finished'
-      return undeployed.onComplete(
-          ar -> {
-            if (!isAborted()) {
-              finished.tryComplete();
-            }
-          });
+      if (!isAborted()) {
+        finished.tryComplete();
+      }
     }
 
-    private Future<Void> undeployVerticleIfDeployed() {
-      if (!vertx.deploymentIDs().contains(context.deploymentID())) {
-        return Future.succeededFuture();
-      }
+    // defer() runs on the Vert.x context and deferred() on the Quartz thread: synchronized makes
+    // them thread-safe.
 
-      return vertx
-          .undeploy(context.deploymentID())
-          .onSuccess(v -> LOGGER.info(logCtx.createMsg("Undeployed WorkerVerticle")))
-          .onFailure(
-              t ->
-                  LOGGER.error(logCtx.createMsg("Error during undeploying: {}", t.getMessage()), t))
-          .recover(t -> Future.succeededFuture());
+    /** {@inheritDoc} */
+    @Override
+    public synchronized void defer(final List<QueueItem> items, final Instant dueAt) {
+      items.forEach(item -> deferred.add(DeferredQueueItem.of(item, dueAt)));
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public synchronized List<DeferredQueueItem> deferred() {
+      return List.copyOf(deferred);
     }
 
     /**
@@ -242,24 +242,54 @@ interface WorkerController {
   record QueueItem(FetchItem item, int retryCount) {
 
     /**
-     * Turns a list of {@link FetchItem} items into a list of {@link QueueItem} items.
-     *
      * @param itemList the list of fetch items
      * @param retryCount how many retries are allowed
      * @return the list of queue items
      */
-    static List<QueueItem> createQueueItemList(
-        final List<FetchItem> itemList, final int retryCount) {
+    static List<QueueItem> createList(final List<FetchItem> itemList, final int retryCount) {
       return itemList.stream().map(item -> new QueueItem(item, retryCount)).toList();
+    }
+
+    /**
+     * @param itemBatch the fetch item batch
+     * @return the list of queue items
+     */
+    static List<QueueItem> createList(final FetchItemBatch itemBatch) {
+      return createList(itemBatch.items(), itemBatch.retryCount());
+    }
+
+    /**
+     * @param itemList the list of fetch items
+     * @return the list of queue items, initialized with {@code retryCount = 0}
+     */
+    static List<QueueItem> createList(final List<FetchItem> itemList) {
+      return createList(itemList, 0);
     }
 
     /**
      * @param item the fetch item
      * @param retryCount the retry count
-     * @return the new queue item
      */
     static QueueItem of(final FetchItem item, final int retryCount) {
       return new QueueItem(item, retryCount);
+    }
+  }
+
+  /**
+   * A deferred item: it is retried later, in a separate retry run.
+   *
+   * @param item the fetch item
+   * @param retryCount the retry count
+   * @param dueAt when the retry is due
+   */
+  record DeferredQueueItem(FetchItem item, int retryCount, Instant dueAt) {
+
+    /**
+     * @param queueItem the queue item to defer
+     * @param dueAt when the deferred queue item is due
+     */
+    static DeferredQueueItem of(final QueueItem queueItem, final Instant dueAt) {
+      return new DeferredQueueItem(queueItem.item(), queueItem.retryCount(), dueAt);
     }
   }
 }

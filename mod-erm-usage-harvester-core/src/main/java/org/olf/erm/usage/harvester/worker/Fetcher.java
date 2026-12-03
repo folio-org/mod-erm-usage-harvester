@@ -59,10 +59,10 @@ final class Fetcher {
 
   /**
    * Retrieves the list of items to fetch from the {@link ExtCounterReportsClient}, passing in the
-   * {@link UsageDataProvider} and maximum number of failed attempts as a dependency.
+   * {@link UsageDataProvider} and the maximum number of failed attempts.
    *
-   * @param maxFailedAttempts the maximum number of failed attempts allowed before giving up on
-   *     fetching a report
+   * @param maxFailedAttempts months whose failed report has reached this number of failed attempts
+   *     are left out of the fetch list
    * @return a future list of items to fetch
    */
   Future<List<FetchItem>> getFetchList(final int maxFailedAttempts) {
