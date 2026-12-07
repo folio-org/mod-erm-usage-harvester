@@ -5,6 +5,7 @@ import static org.olf.erm.usage.counter51.Counter51Utils.getYearMonths;
 import static org.olf.erm.usage.counter51.JsonProperties.EXCEPTIONS;
 import static org.olf.erm.usage.counter51.JsonProperties.REPORT_HEADER;
 import static org.olf.erm.usage.harvester.endpoints.ServiceEndpoint.createReportHeaderException;
+import static org.olf.erm.usage.harvester.endpoints.ServiceEndpoint.requireValidServiceUrl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -12,9 +13,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.ext.web.client.WebClientOptions;
-import java.net.MalformedURLException;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.Date;
@@ -47,24 +45,29 @@ class CS51Impl implements ServiceEndpoint {
 
   CS51Impl(Vertx vertx, UsageDataProvider provider) {
     requireNonNull(provider);
-    SushiCredentials sushiCredentials = requireNonNull(provider.getSushiCredentials());
-    HarvestingConfig harvestingConfig = requireNonNull(provider.getHarvestingConfig());
-    SushiConfig sushiConfig = requireNonNull(provider.getHarvestingConfig().getSushiConfig());
+    SushiCredentials sushiCredentials =
+        requireNonNull(provider.getSushiCredentials(), "sushiCredentials is required");
+    HarvestingConfig harvestingConfig =
+        requireNonNull(provider.getHarvestingConfig(), "harvestingConfig is required");
+    SushiConfig sushiConfig =
+        requireNonNull(
+            harvestingConfig.getSushiConfig(), "harvestingConfig.sushiConfig is required");
 
-    String serviceUrlStr = requireNonNull(sushiConfig.getServiceUrl());
-    try {
-      new URI(serviceUrlStr).toURL();
-    } catch (MalformedURLException | URISyntaxException | IllegalArgumentException e) {
-      throw new InvalidServiceURLException(serviceUrlStr);
-    }
+    String serviceUrlStr =
+        requireNonNull(
+            sushiConfig.getServiceUrl(), "harvestingConfig.sushiConfig.serviceUrl is required");
+    requireValidServiceUrl(serviceUrlStr);
 
     this.vertx = requireNonNull(vertx);
-    this.customerId = requireNonNull(sushiCredentials.getCustomerId());
+    this.customerId =
+        requireNonNull(sushiCredentials.getCustomerId(), "sushiCredentials.customerId is required");
     String requestorId = sushiCredentials.getRequestorId();
     String apiKey = sushiCredentials.getApiKey();
     this.platform = sushiCredentials.getPlatform();
-    this.reportRelease = requireNonNull(harvestingConfig.getReportRelease());
-    this.providerId = requireNonNull(provider.getId());
+    this.reportRelease =
+        requireNonNull(
+            harvestingConfig.getReportRelease(), "harvestingConfig.reportRelease is required");
+    this.providerId = requireNonNull(provider.getId(), "id is required");
 
     Counter51Auth auth = new Counter51Auth(apiKey, requestorId);
     WebClientOptions webClientOptions = new WebClientOptions().setIdleTimeout(60);

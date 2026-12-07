@@ -8,10 +8,12 @@ import io.vertx.core.json.Json;
 import io.vertx.core.net.ProxyOptions;
 import io.vertx.core.net.ProxyType;
 import java.net.InetSocketAddress;
+import java.net.MalformedURLException;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URL;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.Date;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.UUID;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.folio.rest.jaxrs.model.HarvestingConfig;
@@ -47,7 +50,6 @@ public interface ServiceEndpoint extends AutoCloseable {
    *     header or as the whole response body; carries the codes for the {@link
    *     ErrorHandlingStrategy}
    * @throws InvalidReportException if the fetched report is invalid or can't be parsed
-   * @throws InvalidServiceURLException if the service URL is invalid
    * @throws ServiceEndpointException if the provider responded with an HTTP error status
    * @throws TooManyRequestsException if the provider responded with HTTP 429 without COUNTER
    *     exceptions
@@ -61,6 +63,29 @@ public interface ServiceEndpoint extends AutoCloseable {
    */
   @Override
   void close();
+
+  /**
+   * Checks that a service URL is a valid absolute http(s) URL with a host and, if it has a port, a
+   * port between 1 and 65535.
+   *
+   * @param serviceUrl the service URL to check
+   * @throws InvalidServiceURLException if the service URL is invalid. It has no cause on purpose:
+   *     the job info shows the message of the root cause.
+   */
+  static void requireValidServiceUrl(String serviceUrl) {
+    URL url;
+    try {
+      url = new URI(serviceUrl).toURL();
+    } catch (MalformedURLException | URISyntaxException | IllegalArgumentException e) {
+      throw new InvalidServiceURLException(serviceUrl);
+    }
+    // not URI.getHost() and URI.getPort(): they don't support host names with an underscore
+    boolean isHttp = Set.of("http", "https").contains(url.getProtocol());
+    boolean isValidPort = url.getPort() == -1 || (url.getPort() >= 1 && url.getPort() <= 65535);
+    if (!isHttp || url.getHost().isEmpty() || !isValidPort) {
+      throw new InvalidServiceURLException(serviceUrl);
+    }
+  }
 
   static CounterReport createCounterReport(
       String reportData, String reportName, UsageDataProvider provider, YearMonth yearMonth) {
@@ -110,7 +135,9 @@ public interface ServiceEndpoint extends AutoCloseable {
    * @param provider the usage data provider to harvest
    * @return the service endpoint, or {@code null} if the provider has no service type or no
    *     implementation for its service type is available
-   * @throws NullPointerException if {@code vertx} or {@code provider} is {@code null}
+   * @throws InvalidServiceURLException if the implementation rejects the service URL
+   * @throws NullPointerException if {@code vertx} or {@code provider} is {@code null}, or if a
+   *     setting required by the implementation is missing
    */
   static ServiceEndpoint create(Vertx vertx, UsageDataProvider provider) {
     Objects.requireNonNull(vertx);

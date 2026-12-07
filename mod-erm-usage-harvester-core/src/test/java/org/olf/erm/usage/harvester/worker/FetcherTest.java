@@ -132,6 +132,25 @@ class FetcherTest {
         .isSameAs(ex);
   }
 
+  @ParameterizedTest
+  @MethodSource("getTestFetchReportWithSynchronousThrowParameters")
+  void testFetchReportWithSynchronousThrow(final Throwable thrown) {
+    final var fetcher = configureFetcher(null, new ThrowingServiceEndpoint(thrown));
+
+    final var receivedFuture = fetcher.fetchReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
+
+    assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
+    assertThat(HANDLER_CALLS)
+        .as("... the error handler was called exactly once with the thrown exception")
+        .singleElement()
+        .isSameAs(thrown);
+  }
+
+  private static Stream<Throwable> getTestFetchReportWithSynchronousThrowParameters() {
+    return Stream.of(
+        new RuntimeException("Something went wrong"), new NoClassDefFoundError("org/example/Foo"));
+  }
+
   private static Stream<Arguments> getTestFetchReportWithHandledErrorParameters() {
     return Stream.of(
         Arguments.of(new TooManyRequestsException("Don't be too greedy")),
@@ -263,6 +282,24 @@ class FetcherTest {
       return exceptionToThrow != null
           ? Future.failedFuture(exceptionToThrow)
           : Future.succeededFuture(counterReports);
+    }
+
+    @Override
+    public void close() {
+      // nothing to release
+    }
+  }
+
+  /** Throws instead of returning a failed future. */
+  private record ThrowingServiceEndpoint(Throwable thrown) implements ServiceEndpoint {
+
+    @Override
+    public Future<List<CounterReport>> fetchReport(
+        String report, String beginDate, String endDate) {
+      if (thrown instanceof Error error) {
+        throw error;
+      }
+      throw (RuntimeException) thrown;
     }
 
     @Override
