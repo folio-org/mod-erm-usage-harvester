@@ -192,6 +192,7 @@ class OrchestratorTest {
 
   @Test
   void testSynchronousThrowIsHandledAsFailedFetch() {
+    final var handled = new ArrayList<Throwable>();
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
     final var downloader =
         new Downloader(
@@ -199,7 +200,10 @@ class OrchestratorTest {
             usageDataProvider,
             new ThrowingServiceEndpoint(),
             logCtx,
-            (t, qi) -> Collections.emptyList());
+            (t, qi) -> {
+              handled.add(t);
+              return Collections.emptyList();
+            });
     final var dispatch = dispatchFirstItemWith(downloader, counterReportsClient);
 
     assertThat(dispatch.dispatched().succeeded())
