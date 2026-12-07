@@ -42,6 +42,8 @@ import io.vertx.core.json.JsonObject;
 import io.vertx.ext.unit.Async;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -86,6 +88,7 @@ import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderGated;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderLifecycle;
+import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderRetryLater;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
 import org.olf.erm.usage.harvester.periodic.RetryRunTestSupport;
 import org.olf.erm.usage.harvester.periodic.SchedulingUtil;
@@ -562,6 +565,53 @@ public class HarvestingIT {
         .allSatisfy(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS))
         .extracting(JobInfo::getId)
         .doesNotHaveDuplicates();
+  }
+
+  @Test
+  public void testRegularRunSchedulesARetryForDeferredItems(TestContext context)
+      throws SchedulerException {
+    WorkerVerticleITProviderRetryLater.reset();
+    final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
+    final var providerId = usageDataProvider.getId();
+    usageDataProvider
+        .getHarvestingConfig()
+        .getSushiConfig()
+        .setServiceType(WorkerVerticleITProviderRetryLater.SERVICE_TYPE);
+    final var scheduler = StdSchedulerFactory.getDefaultScheduler();
+    // The due time comes from the ClockProvider, which other ITs in this JVM may have fixed
+    final var previousClock = ClockProvider.getClock();
+    ClockProvider.setClock(Clock.systemUTC());
+    final var testStart = Instant.now();
+
+    try {
+      given()
+          .headers(OKAPI_HEADERS)
+          .get(okapiUrl + HARVESTER_START_PATH + "/" + providerId)
+          .then()
+          .statusCode(200);
+      waitUntil(
+          context, () -> isHarvestFinished() && !isJobScheduled(new JobKey(providerId, TENANT_A)));
+
+      final var deferred =
+          WorkerVerticleITProviderRetryLater.FETCHED.stream()
+              .filter(item -> !WorkerVerticleITProviderRetryLater.UPLOAD_BEGIN.equals(item.begin()))
+              .toList();
+      assertThat(deferred).as("... the provider deferred items of the fetch list").isNotEmpty();
+      final var retry = RetryRunTestSupport.retryJobItems(scheduler, TENANT_A, providerId);
+      assertThat(retry).as("... a retry job is stored for the deferred items").isNotNull();
+      assertThat(retry.items()).containsExactlyInAnyOrderElementsOf(deferred);
+      assertThat(retry.retryCount())
+          .as("... with the retry count the provider gave them")
+          .isEqualTo(1);
+      assertThat(retry.dueAt())
+          .as("... and it fires once they are due")
+          .isAfterOrEqualTo(testStart.plus(WorkerVerticleITProviderRetryLater.DELAY))
+          .isBefore(Instant.now().plus(WorkerVerticleITProviderRetryLater.DELAY));
+    } finally {
+      ClockProvider.setClock(previousClock);
+      // don't let it fire during later tests
+      scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
+    }
   }
 
   @Test

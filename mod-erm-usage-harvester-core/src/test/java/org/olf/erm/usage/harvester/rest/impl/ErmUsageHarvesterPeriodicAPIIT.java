@@ -31,6 +31,7 @@ import org.junit.ClassRule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.olf.erm.usage.harvester.PostgresContainerRule;
+import org.olf.erm.usage.harvester.periodic.RetryRunTestSupport;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
@@ -137,11 +138,18 @@ public class ErmUsageHarvesterPeriodicAPIIT {
         .isEqualTo(periodicConfig2.getStartAt());
 
     // DELETE
-    given().spec(baseReq).delete().then().statusCode(204);
-    given().spec(baseReq).get().then().statusCode(404);
+    final var retryJobKey = RetryRunTestSupport.retryJobKey(TENANT, "provider");
+    RetryRunTestSupport.scheduleRetryJob(scheduler, TENANT, "provider");
+    try {
+      given().spec(baseReq).delete().then().statusCode(204);
+      given().spec(baseReq).get().then().statusCode(404);
 
-    assertThat(scheduler.checkExists(jobKey)).isFalse();
-    assertThat(scheduler.checkExists(triggerKey)).isFalse();
+      assertThat(scheduler.checkExists(jobKey)).isFalse();
+      assertThat(scheduler.checkExists(triggerKey)).isFalse();
+      assertThat(scheduler.checkExists(retryJobKey)).as("... pending retries are kept").isTrue();
+    } finally {
+      scheduler.deleteJob(retryJobKey);
+    }
 
     PostgresClient.stopPostgresTester();
     given().spec(baseReq).body(periodicConfig).post().then().statusCode(500);

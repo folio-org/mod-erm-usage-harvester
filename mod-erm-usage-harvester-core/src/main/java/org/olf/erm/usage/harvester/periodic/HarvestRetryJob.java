@@ -3,6 +3,7 @@ package org.olf.erm.usage.harvester.periodic;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.JobKey;
+import org.quartz.ObjectAlreadyExistsException;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.slf4j.Logger;
@@ -24,7 +25,7 @@ public class HarvestRetryJob extends AbstractHarvestJob {
   public void execute(final JobExecutionContext context) throws JobExecutionException {
     try {
       startRetryRun(context.getScheduler());
-    } catch (SchedulerException e) {
+    } catch (SchedulerException | RuntimeException e) {
       throw new JobExecutionException(e);
     }
   }
@@ -62,9 +63,11 @@ public class HarvestRetryJob extends AbstractHarvestJob {
           tenantId,
           providerId,
           initialItems.items().size());
-    } catch (SchedulerException e) {
+    } catch (ObjectAlreadyExistsException e) {
       // a run has started meanwhile
       logDropped(tenantId, providerId, initialItems.items().size());
+    } catch (SchedulerException e) {
+      LOGGER.error("Tenant: {}, Provider: {}, received error: {}", tenantId, providerId, e);
     }
   }
 

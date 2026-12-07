@@ -1,7 +1,5 @@
 package org.olf.erm.usage.harvester.periodic;
 
-import java.util.List;
-import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.worker.FetchItemBatch;
 import org.quartz.Job;
 import org.slf4j.Logger;
@@ -56,26 +54,15 @@ public abstract class AbstractHarvestJob implements Job {
 
   /**
    * @return the items to retry with their retry count, or empty items (start with the provider's
-   *     fetch list) if the job carries none or they can't be decoded
+   *     fetch list) if the job carries none, or they can't be decoded
+   * @throws IllegalArgumentException if {@link RetryItemsCodec#decode(String)} failed
    */
   FetchItemBatch getInitialItems() {
     if (retryItems == null) {
       return FetchItemBatch.empty();
     }
 
-    List<FetchItem> initialItemsToPass;
-    try {
-      initialItemsToPass = RetryItemsCodec.decode(retryItems);
-    } catch (IllegalArgumentException e) {
-      LOGGER.error(
-          "Tenant: {}, Provider: {}, dropping retry items that can't be decoded: {}",
-          tenantId,
-          providerId,
-          retryItems,
-          e);
-      initialItemsToPass = List.of();
-    }
-
+    final var initialItemsToPass = RetryItemsCodec.decode(retryItems);
     return FetchItemBatch.of(initialItemsToPass, retryCount);
   }
 }

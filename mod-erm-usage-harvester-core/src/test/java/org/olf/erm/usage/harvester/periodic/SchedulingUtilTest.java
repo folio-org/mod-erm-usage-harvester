@@ -156,9 +156,14 @@ public class SchedulingUtilTest {
     PeriodicConfig config =
         new PeriodicConfig().withStartAt(startDate).withPeriodicInterval(PeriodicInterval.MONTHLY);
     assertCreateOrUpdateJob(config);
+    RetryRunTestSupport.scheduleRetryJob(defaultScheduler, TENANT, PROVIDER_ID);
+
     SchedulingUtil.deletePeriodicJob(TENANT);
     assertThat(defaultScheduler.checkExists(jobKey)).isFalse();
     assertThat(defaultScheduler.checkExists(triggerKey)).isFalse();
+    assertThat(defaultScheduler.checkExists(SchedulingUtil.retryJobKey(TENANT, PROVIDER_ID)))
+        .as("... pending retries are kept")
+        .isTrue();
   }
 
   @Test

@@ -139,6 +139,24 @@ class DownloaderTest {
         Arguments.of(new RuntimeException("Something went wrong")));
   }
 
+  @ParameterizedTest
+  @MethodSource("getTestFetchReportWithSynchronousThrowParameters")
+  void testFetchReportWithSynchronousThrow(final Throwable thrown) {
+    final var downloader = configureDownloader(null, new ThrowingServiceEndpoint(thrown));
+
+    final var receivedFuture = downloader.downloadReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
+    assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
+    assertThat(HANDLER_CALLS)
+        .as("... the error handler was called exactly once with the thrown exception")
+        .singleElement()
+        .isSameAs(thrown);
+  }
+
+  private static Stream<Throwable> getTestFetchReportWithSynchronousThrowParameters() {
+    return Stream.of(
+        new RuntimeException("Something went wrong"), new NoClassDefFoundError("org/example/Foo"));
+  }
+
   @Test
   void testCollapseJR1() {
     final String reportType = "JR1";

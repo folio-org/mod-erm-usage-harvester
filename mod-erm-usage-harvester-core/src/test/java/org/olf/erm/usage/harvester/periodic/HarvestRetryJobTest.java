@@ -1,6 +1,7 @@
 package org.olf.erm.usage.harvester.periodic;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_RETRY_COUNT;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_RETRY_ITEMS;
 
@@ -72,6 +73,18 @@ class HarvestRetryJobTest {
 
     createJob().startRetryRun(scheduler);
 
+    assertThat(scheduler.checkExists(PROVIDER_JOB_KEY))
+        .as("... no retry run was started")
+        .isFalse();
+  }
+
+  @Test
+  void testRetryItemsThatCannotBeDecodedStartNoRetryRun() throws SchedulerException {
+    final var job = createJob();
+    job.setRetryItems("not json");
+
+    assertThatThrownBy(() -> job.startRetryRun(scheduler))
+        .isInstanceOf(IllegalArgumentException.class);
     assertThat(scheduler.checkExists(PROVIDER_JOB_KEY))
         .as("... no retry run was started")
         .isFalse();

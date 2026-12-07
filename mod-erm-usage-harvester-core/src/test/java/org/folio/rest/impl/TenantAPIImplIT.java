@@ -42,6 +42,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.olf.erm.usage.harvester.PostgresContainerRule;
 import org.olf.erm.usage.harvester.periodic.JobInfoSchedulerListener;
+import org.olf.erm.usage.harvester.periodic.RetryRunTestSupport;
 import org.olf.erm.usage.harvester.periodic.SchedulingUtil;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
@@ -291,9 +292,13 @@ public class TenantAPIImplIT {
   }
 
   @Test
-  public void testDisableRemovesScheduledJob(TestContext context) throws SchedulerException {
+  public void testDisableRemovesScheduledJobAndRetries(TestContext context)
+      throws SchedulerException {
+    final var retryJobKey = RetryRunTestSupport.retryJobKey(TENANT, "provider");
     postPeriodicConfig(TENANT);
     assertJobExists(TENANT, true);
+    RetryRunTestSupport.scheduleRetryJob(scheduler, TENANT, "provider");
+    assertThat(scheduler.checkExists(retryJobKey)).isTrue();
 
     TenantInit.exec(tenantClient, DISABLE_ATTRS, TENANT_INIT_TIMEOUT)
         .onComplete(
@@ -301,6 +306,9 @@ public class TenantAPIImplIT {
                 v -> {
                   try {
                     assertJobExists(TENANT, false);
+                    assertThat(scheduler.checkExists(retryJobKey))
+                        .as("... and its pending retries")
+                        .isFalse();
                   } catch (SchedulerException e) {
                     context.fail(e);
                   }

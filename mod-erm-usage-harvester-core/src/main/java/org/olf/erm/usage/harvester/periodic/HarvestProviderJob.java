@@ -97,9 +97,9 @@ public class HarvestProviderJob extends AbstractHarvestJob {
             .toCompletionStage()
             .toCompletableFuture()
             .get();
-    final var jobState = new JobStateMachine(scheduler, tenantId, providerId, isRetryRun());
 
     // Create the Verticle and deploy it
+    final var jobState = new JobStateMachine(scheduler, tenantId, providerId, isRetryRun());
     final var workerVerticle =
         new WorkerVerticle(
             counterReportsClient,
