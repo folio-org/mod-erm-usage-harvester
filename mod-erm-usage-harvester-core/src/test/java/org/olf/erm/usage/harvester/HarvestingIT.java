@@ -88,6 +88,7 @@ import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderGated;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderLifecycle;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
 import org.olf.erm.usage.harvester.periodic.RetryRunTestSupport;
+import org.olf.erm.usage.harvester.periodic.SchedulingUtil;
 import org.quartz.JobKey;
 import org.quartz.SchedulerException;
 import org.quartz.Trigger.TriggerState;
@@ -561,6 +562,77 @@ public class HarvestingIT {
         .allSatisfy(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS))
         .extracting(JobInfo::getId)
         .doesNotHaveDuplicates();
+  }
+
+  @Test
+  public void testDisablingTheTenantStopsTheRunInProgress(TestContext context)
+      throws SchedulerException, InterruptedException {
+    WorkerVerticleITProviderGated.reset();
+    final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
+    final var providerId = usageDataProvider.getId();
+    usageDataProvider
+        .getHarvestingConfig()
+        .getSushiConfig()
+        .setServiceType(WorkerVerticleITProviderGated.SERVICE_TYPE);
+    final var providerJobKey = new JobKey(providerId, TENANT_A);
+    // One more month than a run downloads at the same time, so the last one is still queued
+    final var items =
+        Stream.iterate(YearMonth.of(2017, 1), month -> month.plusMonths(1))
+            .limit(5)
+            .map(
+                month ->
+                    new FetchItem(
+                        "JR1", month.atDay(1).toString(), month.atEndOfMonth().toString()))
+            .toList();
+    final var scheduler = StdSchedulerFactory.getDefaultScheduler();
+    final var testStart = System.currentTimeMillis();
+
+    try {
+      // A run whose downloads are held until the gate is opened
+      RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, items);
+      waitUntil(context, () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
+
+      // What disabling the tenant does with its jobs
+      SchedulingUtil.deleteAllJobs(TENANT_A);
+
+      assertThat(scheduler.checkExists(providerJobKey))
+          .as("... the provider job is deleted although its run is in progress")
+          .isFalse();
+    } finally {
+      WorkerVerticleITProviderGated.GATE.complete(null);
+    }
+
+    waitUntil(context, 100, 30000, HarvestingIT::isHarvestFinished);
+    final var jobInfos = awaitJobInfoResults(providerId, testStart);
+
+    assertThat(WorkerVerticleITProviderGated.FETCHED)
+        .as("... the run stopped before downloading its queued item")
+        .containsExactlyInAnyOrderElementsOf(items.subList(0, 4));
+    assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
+        .as("... the stopped run scheduled no retry")
+        .isFalse();
+    assertThat(jobInfos)
+        .as("... the run recorded its result, a stop isn't a failure")
+        .singleElement()
+        .satisfies(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS));
+  }
+
+  /**
+   * Polls on the test thread, not on the event loop that the database client needs.
+   *
+   * @return the job infos of the provider's runs since {@code sinceMillis}, once all have a result
+   *     or the wait times out
+   */
+  private static List<JobInfo> awaitJobInfoResults(String providerId, long sinceMillis)
+      throws InterruptedException {
+    final long deadline = System.currentTimeMillis() + WAIT_TIMEOUT_MILLIS;
+    var jobInfos = findProviderJobInfos(providerId, sinceMillis);
+    while (System.currentTimeMillis() < deadline
+        && (jobInfos.isEmpty() || jobInfos.stream().anyMatch(ji -> ji.getResult() == null))) {
+      Thread.sleep(100);
+      jobInfos = findProviderJobInfos(providerId, sinceMillis);
+    }
+    return jobInfos;
   }
 
   /**

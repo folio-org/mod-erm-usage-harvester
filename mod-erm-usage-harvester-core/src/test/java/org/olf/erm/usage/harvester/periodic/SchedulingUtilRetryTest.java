@@ -266,11 +266,11 @@ class SchedulingUtilRetryTest {
         .containsExactly(regularRunJobId);
     assertThat(scheduler.checkExists(new JobKey(PERIODIC_JOB_KEY, TENANT))).isFalse();
     assertThat(scheduler.checkExists(RETRY_JOB_KEY)).isFalse();
-    assertThat(scheduler.checkExists(retryRunTriggerKey))
-        .as("... the run in progress isn't stopped")
-        .isTrue();
+    assertThat(scheduler.checkExists(PROVIDER_JOB_KEY))
+        .as("... the provider job is deleted with its run in progress, which then stops")
+        .isFalse();
     assertThat(scheduler.checkExists(REGULAR_TRIGGER_KEY))
-        .as("... the regular run waiting for it is removed")
+        .as("... and with the regular run waiting for it")
         .isFalse();
   }
 
@@ -291,12 +291,16 @@ class SchedulingUtilRetryTest {
   }
 
   @Test
-  void testDeleteAllJobsKeepsARegularRunInProgress() throws SchedulerException {
+  void testDeleteAllJobsDeletesAProviderJobInProgress() throws SchedulerException {
     SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
     TestSchedulers.markFired(scheduler, REGULAR_TRIGGER_KEY);
 
-    assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT)).isEmpty();
+    assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT))
+        .as("... the job info of the run in progress is kept, the run records its result")
+        .isEmpty();
 
-    assertThat(scheduler.checkExists(REGULAR_TRIGGER_KEY)).isTrue();
+    assertThat(scheduler.checkExists(PROVIDER_JOB_KEY))
+        .as("... the run in progress sees that its job is gone and stops")
+        .isFalse();
   }
 }

@@ -17,6 +17,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.folio.rest.jaxrs.model.PeriodicConfig;
@@ -371,13 +372,15 @@ public class SchedulingUtil {
   }
 
   /**
-   * Deletes the tenant's periodic job, its retry jobs and its pending provider runs, e.g. when the
-   * tenant is disabled. A pending run is a trigger of a provider job that hasn't fired yet, for
-   * example a regular run waiting for a retry run. Runs in progress aren't stopped. Never throws,
-   * errors are logged.
+   * Deletes the tenant's periodic job, its retry jobs and its provider jobs, e.g. when the tenant
+   * is disabled. A provider job is deleted with all its runs: pending ones (triggers that haven't
+   * fired yet, for example a regular run waiting for a retry run) and the one in progress. A run in
+   * progress sees that its job is gone: it stops before its next download and schedules no retry
+   * (see {@link HarvestProviderJob}). Never throws, errors are logged.
    *
    * @return the job IDs of the pending provider runs that were removed: their job infos were
-   *     written when they were scheduled, and stay behind unless the caller deletes them
+   *     written when they were scheduled, and stay behind unless the caller deletes them. The job
+   *     info of a run in progress is kept, the run records its result when it ends.
    */
   public static List<String> deleteAllJobs(String tenantId) {
     try {
@@ -395,36 +398,29 @@ public class SchedulingUtil {
     deletePeriodicJob(scheduler, tenantId);
     final List<String> removedJobIds = new ArrayList<>();
     try {
-      final List<JobKey> retryJobKeys = new ArrayList<>();
-      final List<Trigger> pendingRuns = new ArrayList<>();
+      final List<JobKey> jobKeys = new ArrayList<>();
       for (JobKey jobKey : scheduler.getJobKeys(jobGroupEquals(tenantId))) {
         if (jobKey.getName().startsWith(RETRY_KEY_PREFIX)) {
-          retryJobKeys.add(jobKey);
+          jobKeys.add(jobKey);
         } else if (isProviderJob(scheduler.getJobDetail(jobKey))) {
-          pendingRuns.addAll(pendingTriggers(scheduler, jobKey));
+          pendingTriggers(scheduler, jobKey).stream()
+              .map(trigger -> trigger.getJobDataMap().getString(DATAKEY_JOB_ID))
+              .filter(Objects::nonNull)
+              .forEach(removedJobIds::add);
+          jobKeys.add(jobKey);
         }
       }
-      if (!retryJobKeys.isEmpty()) {
-        scheduler.deleteJobs(retryJobKeys);
-      }
-      // Removing a job's last trigger removes the job, unless a run of it is in progress. A trigger
-      // that is gone meanwhile has fired, so its job info belongs to a run and is kept.
-      for (Trigger trigger : pendingRuns) {
-        final var jobId = trigger.getJobDataMap().getString(DATAKEY_JOB_ID);
-        if (scheduler.unscheduleJob(trigger.getKey()) && jobId != null) {
-          removedJobIds.add(jobId);
-        }
+      if (!jobKeys.isEmpty()) {
+        scheduler.deleteJobs(jobKeys);
       }
       LOGGER.info(
-          "Tenant: {}, deleted {} retry job(s) and {} pending provider run(s)",
+          "Tenant: {}, deleted {} retry and provider job(s), {} of their runs had not started",
           tenantId,
-          retryJobKeys.size(),
+          jobKeys.size(),
           removedJobIds.size());
     } catch (SchedulerException e) {
       LOGGER.error(
-          "Tenant: {}, error deleting retry jobs and pending provider runs: {}",
-          tenantId,
-          e.getMessage());
+          "Tenant: {}, error deleting retry and provider jobs: {}", tenantId, e.getMessage());
     }
     return removedJobIds;
   }

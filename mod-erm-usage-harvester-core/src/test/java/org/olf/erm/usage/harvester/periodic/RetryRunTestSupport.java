@@ -3,6 +3,7 @@ package org.olf.erm.usage.harvester.periodic;
 import java.util.List;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.worker.FetchItemBatch;
+import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.TriggerKey;
@@ -27,6 +28,13 @@ public final class RetryRunTestSupport {
    */
   public static TriggerKey regularTriggerKey(String tenantId, String providerId) {
     return SchedulingUtil.regularTriggerKey(tenantId, providerId);
+  }
+
+  /**
+   * @see SchedulingUtil#retryJobKey(String, String)
+   */
+  public static JobKey retryJobKey(String tenantId, String providerId) {
+    return SchedulingUtil.retryJobKey(tenantId, providerId);
   }
 
   private RetryRunTestSupport() {}

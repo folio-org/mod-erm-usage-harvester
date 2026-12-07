@@ -2,6 +2,7 @@ package org.olf.erm.usage.harvester.periodic;
 
 import static io.vertx.core.ThreadingModel.WORKER;
 import static java.util.Objects.requireNonNull;
+import static org.olf.erm.usage.harvester.worker.WorkerVerticle.WorkerStoppedException;
 
 import io.vertx.core.Context;
 import io.vertx.core.DeploymentOptions;
@@ -17,6 +18,7 @@ import org.olf.erm.usage.harvester.worker.WorkerVerticle;
 import org.quartz.DisallowConcurrentExecution;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
+import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.slf4j.Logger;
@@ -26,7 +28,8 @@ import org.slf4j.LoggerFactory;
  * Harvests one provider. A regular run starts with the provider's fetch list, a retry run with the
  * items its trigger carries. The job never runs twice at the same time: a regular run requested
  * during a retry run is a second trigger of the same job, which Quartz blocks until the retry run
- * is over. The retry run notices the waiting trigger and stops before its next download.
+ * is over. The retry run notices the waiting trigger and stops before its next download. Any run
+ * stops the same way once its job is deleted because the tenant was disabled.
  */
 @DisallowConcurrentExecution
 public class HarvestProviderJob extends AbstractHarvestJob {
@@ -73,6 +76,9 @@ public class HarvestProviderJob extends AbstractHarvestJob {
    * <p>A retry run stops before its next download once a regular run of the provider is waiting:
    * the regular run covers its items, and Quartz starts it as soon as the retry run is over. A
    * stopped retry run ends normally, and its deferred items aren't retried.
+   *
+   * <p>Any run stops before its next download once its job is deleted, because the tenant was
+   * disabled (see {@link SchedulingUtil#deleteAllJobs(String)}). It schedules no retry.
    */
   private void harvest(
       final Scheduler scheduler,
@@ -91,6 +97,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
             .toCompletionStage()
             .toCompletableFuture()
             .get();
+    final var jobState = new JobStateMachine(scheduler, tenantId, providerId, isRetryRun());
 
     // Create the Verticle and deploy it
     final var workerVerticle =
@@ -102,7 +109,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
             INITIAL_CONCURRENCY,
             ctx -> ErrorHandlingPgUtil.get(ctx, tenantId),
             getInitialItems(),
-            () -> isRetryRunToStop(scheduler, tenantId, providerId));
+            jobState::isStopRequested);
     final Future<String> deployedWorkerVerticle =
         vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER));
 
@@ -110,48 +117,30 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     // finished. A failed deployment has already been rolled back by Vert.x: nothing to undeploy.
     final String deploymentId =
         deployedWorkerVerticle.toCompletionStage().toCompletableFuture().get();
-    var stopped = false;
+    var hasWorkerBeenStopped = false;
     try {
       workerVerticle.getFinished().toCompletionStage().toCompletableFuture().get();
     } catch (ExecutionException e) {
-      if (!(e.getCause() instanceof WorkerVerticle.WorkerStoppedException)) {
+      if (!(e.getCause() instanceof WorkerStoppedException)) {
         throw e;
       }
-      stopped = true;
-      LOGGER.info(
-          "Tenant: {}, Provider: {}, retry run canceled, a regular run starts after it",
-          tenantId,
-          providerId);
+      hasWorkerBeenStopped = true;
+      if (jobState.isJobDeleted()) {
+        LOGGER.info("Tenant: {}, Provider: {}, tenant disabled, run stopped", tenantId, providerId);
+      } else {
+        LOGGER.info(
+            "Tenant: {}, Provider: {}, retry run canceled, a regular run starts after it",
+            tenantId,
+            providerId);
+      }
     } finally {
       undeploy(vertx, deploymentId);
-      // After undeploying, so no item deferred late is missed
-      if (!stopped) {
+      // A stopped run schedules no retry, nor does a run whose tenant was disabled after its last
+      // download
+      if (!hasWorkerBeenStopped && !jobState.isJobDeleted()) {
         SchedulingUtil.scheduleRetryJob(
             scheduler, tenantId, providerId, workerVerticle.deferredItems());
       }
-    }
-  }
-
-  /**
-   * @return {@code true} if this is a retry run and a regular run of the provider is waiting for it
-   *     to end. Always {@code false} for a regular run: its own trigger has the key of a waiting
-   *     regular run. Also {@code false} if the job store can't be accessed, so the run goes on.
-   */
-  private boolean isRetryRunToStop(
-      final Scheduler scheduler, final String tenantId, final String providerId) {
-    if (!isRetryRun()) {
-      return false;
-    }
-
-    try {
-      return scheduler.checkExists(SchedulingUtil.regularTriggerKey(tenantId, providerId));
-    } catch (SchedulerException e) {
-      LOGGER.warn(
-          "Tenant: {}, Provider: {}, can't check for a waiting regular run: {}",
-          tenantId,
-          providerId,
-          e.getMessage());
-      return false;
     }
   }
 
@@ -169,6 +158,41 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       Thread.currentThread().interrupt();
     } catch (ExecutionException e) {
       LOGGER.error("Error during undeploying WorkerVerticle {}", deploymentId, e.getCause());
+    }
+  }
+
+  /** Helper to keep track of a job's state */
+  private record JobStateMachine(
+      Scheduler scheduler, String tenantId, String providerId, boolean isRetryRun) {
+
+    boolean isStopRequested() {
+      return isJobDeleted() || (isRetryRun && isRegularRunWaiting());
+    }
+
+    boolean isJobDeleted() {
+      try {
+        return !scheduler.checkExists(new JobKey(providerId, tenantId));
+      } catch (SchedulerException e) {
+        LOGGER.warn(
+            "Tenant: {}, Provider: {}, can't check whether the job still exists: {}",
+            tenantId,
+            providerId,
+            e.getMessage());
+        return false;
+      }
+    }
+
+    private boolean isRegularRunWaiting() {
+      try {
+        return scheduler.checkExists(SchedulingUtil.regularTriggerKey(tenantId, providerId));
+      } catch (SchedulerException e) {
+        LOGGER.warn(
+            "Tenant: {}, Provider: {}, can't check for a waiting regular run: {}",
+            tenantId,
+            providerId,
+            e.getMessage());
+        return false;
+      }
     }
   }
 }

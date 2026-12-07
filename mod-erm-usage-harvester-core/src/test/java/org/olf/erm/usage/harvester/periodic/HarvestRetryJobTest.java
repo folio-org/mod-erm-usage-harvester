@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_RETRY_COUNT;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_RETRY_ITEMS;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +30,12 @@ class HarvestRetryJobTest {
   @BeforeEach
   void setUp() throws SchedulerException {
     scheduler = TestSchedulers.newUnstartedScheduler();
+    // the retry job that runs in these tests: it is stored while it runs
+    SchedulingUtil.scheduleRetryJob(
+        scheduler,
+        TENANT,
+        PROVIDER,
+        new FetchItemBatch(ITEMS, 3, Instant.now().plus(Duration.ofHours(1))));
   }
 
   @AfterEach
@@ -55,6 +63,18 @@ class HarvestRetryJobTest {
         .as("... the retry run harvests the retry items")
         .containsExactlyElementsOf(ITEMS);
     assertThat(data.getInt(DATAKEY_RETRY_COUNT)).isEqualTo(3);
+  }
+
+  @Test
+  void testDropsItemsIfTheRetryJobWasDeleted() throws SchedulerException {
+    // e.g. the tenant was disabled while the retry job ran
+    scheduler.deleteJob(SchedulingUtil.retryJobKey(TENANT, PROVIDER));
+
+    createJob().startRetryRun(scheduler);
+
+    assertThat(scheduler.checkExists(PROVIDER_JOB_KEY))
+        .as("... no retry run was started")
+        .isFalse();
   }
 
   @Test

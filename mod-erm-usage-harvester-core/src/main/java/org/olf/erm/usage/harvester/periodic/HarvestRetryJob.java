@@ -40,6 +40,16 @@ public class HarvestRetryJob extends AbstractHarvestJob {
     final var providerId = getProviderId();
     final var initialItems = getInitialItems();
 
+    if (!scheduler.checkExists(SchedulingUtil.retryJobKey(tenantId, providerId))) {
+      // deleted while this job ran, because the tenant was disabled
+      LOGGER.info(
+          "Tenant: {}, Provider: {}, retry job was deleted, {} item(s) dropped",
+          tenantId,
+          providerId,
+          initialItems.items().size());
+      return;
+    }
+
     if (scheduler.checkExists(new JobKey(providerId, tenantId))) {
       logDropped(tenantId, providerId, initialItems.items().size());
       return;
