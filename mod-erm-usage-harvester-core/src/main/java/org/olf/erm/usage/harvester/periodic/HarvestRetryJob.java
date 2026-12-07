@@ -13,8 +13,8 @@ import org.slf4j.LoggerFactory;
  * SchedulingUtil#scheduleRetryJob}), and starts a retry run of {@link HarvestProviderJob} with all
  * of them. It never harvests itself. Quartz deletes it after it has fired.
  *
- * <p>If the provider is busy (a run is in progress or a regular run is waiting to start), the items
- * are dropped and the event is logged.
+ * <p>If the provider is busy (its job exists, i.e. a run is in progress or waiting to start), the
+ * items are dropped and the event is logged.
  */
 public class HarvestRetryJob extends AbstractHarvestJob {
 
@@ -40,8 +40,7 @@ public class HarvestRetryJob extends AbstractHarvestJob {
     final var providerId = getProviderId();
     final var initialItems = getInitialItems();
 
-    if (scheduler.checkExists(new JobKey(providerId, tenantId))
-        || scheduler.checkExists(HarvestDeferredStartJob.startJobKey(tenantId, providerId))) {
+    if (scheduler.checkExists(new JobKey(providerId, tenantId))) {
       logDropped(tenantId, providerId, initialItems.items().size());
       return;
     }

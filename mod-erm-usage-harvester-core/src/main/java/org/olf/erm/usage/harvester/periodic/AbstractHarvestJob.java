@@ -48,6 +48,13 @@ public abstract class AbstractHarvestJob implements Job {
   }
 
   /**
+   * @return {@code true} if this is a retry run, i.e. its trigger carries retry items
+   */
+  boolean isRetryRun() {
+    return retryItems != null;
+  }
+
+  /**
    * @return the items to retry with their retry count, or empty items (start with the provider's
    *     fetch list) if the job carries none or they can't be decoded
    */

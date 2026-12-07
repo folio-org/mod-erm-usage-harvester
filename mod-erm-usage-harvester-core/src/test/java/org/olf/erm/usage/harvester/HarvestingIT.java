@@ -21,6 +21,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.folio.rest.impl.ErmUsageHarvesterAPI.TABLE_NAME_JOBS;
 import static org.olf.erm.usage.harvester.TestUtil.ENTITLEMENTS_URL_PATTERN;
 import static org.olf.erm.usage.harvester.TestUtil.shutdownSchedulers;
 
@@ -64,6 +65,7 @@ import org.folio.rest.jaxrs.model.CounterReports;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.HarvestingConfig;
 import org.folio.rest.jaxrs.model.HarvestingConfig.HarvestingStatus;
+import org.folio.rest.jaxrs.model.JobInfo;
 import org.folio.rest.jaxrs.model.Report;
 import org.folio.rest.jaxrs.model.SushiConfig;
 import org.folio.rest.jaxrs.model.SushiCredentials;
@@ -82,10 +84,13 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
+import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderGated;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderLifecycle;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
+import org.olf.erm.usage.harvester.periodic.RetryRunTestSupport;
 import org.quartz.JobKey;
 import org.quartz.SchedulerException;
+import org.quartz.Trigger.TriggerState;
 import org.quartz.impl.StdSchedulerFactory;
 
 @RunWith(VertxUnitRunner.class)
@@ -488,6 +493,94 @@ public class HarvestingIT {
     }
 
     assertThat(countVertxInstances()).isEqualTo(vertxInstancesBefore);
+  }
+
+  @Test
+  public void testRegularRunCancelsTheRetryRunInProgress(TestContext context)
+      throws SchedulerException {
+    WorkerVerticleITProviderGated.reset();
+    final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
+    final var providerId = usageDataProvider.getId();
+    usageDataProvider
+        .getHarvestingConfig()
+        .getSushiConfig()
+        .setServiceType(WorkerVerticleITProviderGated.SERVICE_TYPE);
+    final var providerJobKey = new JobKey(providerId, TENANT_A);
+    final var regularTriggerKey = RetryRunTestSupport.regularTriggerKey(TENANT_A, providerId);
+    // One more month than a run downloads at the same time, so the last one is still queued
+    final var retryItems =
+        Stream.iterate(YearMonth.of(2017, 1), month -> month.plusMonths(1))
+            .limit(5)
+            .map(
+                month ->
+                    new FetchItem(
+                        "JR1", month.atDay(1).toString(), month.atEndOfMonth().toString()))
+            .toList();
+    final var downloadedRetryItems = retryItems.subList(0, 4);
+    final var queuedRetryItem = retryItems.getLast();
+    final var scheduler = StdSchedulerFactory.getDefaultScheduler();
+    final var testStart = System.currentTimeMillis();
+
+    try {
+      // A retry run whose downloads are held until the gate is opened
+      RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, retryItems);
+      waitUntil(context, () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
+
+      given()
+          .headers(OKAPI_HEADERS)
+          .get(okapiUrl + HARVESTER_START_PATH + "/" + providerId)
+          .then()
+          .statusCode(200);
+
+      assertThat(scheduler.getTriggerState(regularTriggerKey))
+          .as("... Quartz holds the regular run back while the retry run is in progress")
+          .isEqualTo(TriggerState.BLOCKED);
+      assertThat(VERTX.deploymentIDs())
+          .as("... only the retry run's worker is deployed")
+          .hasSize(2);
+      assertThat(WorkerVerticleITProviderGated.FETCHED)
+          .containsExactlyInAnyOrderElementsOf(downloadedRetryItems);
+    } finally {
+      WorkerVerticleITProviderGated.GATE.complete(null);
+    }
+
+    // The canceled retry run, then the regular run
+    waitUntil(context, 100, 30000, () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
+
+    final var fetched = WorkerVerticleITProviderGated.FETCHED;
+    assertThat(fetched)
+        .as("... the retry run stopped before downloading its queued item")
+        .doesNotContain(queuedRetryItem);
+    assertThat(fetched.subList(4, fetched.size()))
+        .as("... the regular run harvested its fetch list, without the retry run's items")
+        .isNotEmpty()
+        .doesNotContainAnyElementsOf(retryItems);
+    assertThat(findProviderJobInfos(providerId, testStart))
+        .as("... each run has its own job info, and the canceled retry run isn't a failure")
+        .hasSize(2)
+        .allSatisfy(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS))
+        .extracting(JobInfo::getId)
+        .doesNotHaveDuplicates();
+  }
+
+  /**
+   * @return the job infos of the provider's runs scheduled since {@code sinceMillis}
+   */
+  private static List<JobInfo> findProviderJobInfos(String providerId, long sinceMillis) {
+    return PostgresClient.getInstance(VERTX, TENANT_A)
+        .get(
+            TABLE_NAME_JOBS,
+            JobInfo.class,
+            new Criterion(
+                new Criteria().addField("'providerId'").setOperation("=").setVal(providerId)),
+            false)
+        .toCompletionStage()
+        .toCompletableFuture()
+        .join()
+        .getResults()
+        .stream()
+        .filter(jobInfo -> jobInfo.getTimestamp() >= sinceMillis)
+        .toList();
   }
 
   /** Each Vertx instance runs exactly one blocked-thread-checker thread. */

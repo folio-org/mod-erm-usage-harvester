@@ -65,11 +65,18 @@ final class Orchestrator {
   }
 
   /**
-   * Downloads and uploads the reports of one queue item. Any failure, including an exception thrown
-   * synchronously while downloading, results in a failed future and is logged, since the {@link
-   * WorkerController} does not look at the outcome.
+   * Downloads and uploads the reports of one queue item, unless a stop was requested: then the run
+   * is aborted instead. Any failure, including an exception thrown synchronously while downloading,
+   * results in a failed future and is logged, since the {@link WorkerController} does not look at
+   * the outcome.
    */
   private Future<Void> dispatch(final QueueItem queueItem) {
+    if (controller.isStopRequested()) {
+      LOGGER.info(logCtx.createMsg("Stop requested, aborting the run before {}", queueItem.item()));
+      controller.abort(new WorkerVerticle.WorkerStoppedException());
+      return Future.succeededFuture();
+    }
+
     return Future.succeededFuture(queueItem)
         .compose(downloader::downloadReport)
         .compose(reports -> uploadUnlessAborted(reports, queueItem))

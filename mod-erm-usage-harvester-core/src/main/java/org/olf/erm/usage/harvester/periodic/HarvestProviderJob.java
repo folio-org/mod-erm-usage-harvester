@@ -14,6 +14,7 @@ import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle;
+import org.quartz.DisallowConcurrentExecution;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.Scheduler;
@@ -21,6 +22,13 @@ import org.quartz.SchedulerException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * Harvests one provider. A regular run starts with the provider's fetch list, a retry run with the
+ * items its trigger carries. The job never runs twice at the same time: a regular run requested
+ * during a retry run is a second trigger of the same job, which Quartz blocks until the retry run
+ * is over. The retry run notices the waiting trigger and stops before its next download.
+ */
+@DisallowConcurrentExecution
 public class HarvestProviderJob extends AbstractHarvestJob {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(HarvestProviderJob.class);
@@ -61,6 +69,10 @@ public class HarvestProviderJob extends AbstractHarvestJob {
    * over. Blocks the calling (Quartz) thread. A retry run starts with the job's retry items instead
    * of the provider's fetch list. Items the run defers are scheduled for a retry once it is over,
    * whether it succeeded or failed.
+   *
+   * <p>A retry run stops before its next download once a regular run of the provider is waiting:
+   * the regular run covers its items, and Quartz starts it as soon as the retry run is over. A
+   * stopped retry run ends normally, and its deferred items aren't retried.
    */
   private void harvest(
       final Scheduler scheduler,
@@ -89,7 +101,8 @@ public class HarvestProviderJob extends AbstractHarvestJob {
             usageDataProvider,
             INITIAL_CONCURRENCY,
             ctx -> ErrorHandlingPgUtil.get(ctx, tenantId),
-            getInitialItems());
+            getInitialItems(),
+            () -> isRetryRunToStop(scheduler, tenantId, providerId));
     final Future<String> deployedWorkerVerticle =
         vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER));
 
@@ -97,13 +110,48 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     // finished. A failed deployment has already been rolled back by Vert.x: nothing to undeploy.
     final String deploymentId =
         deployedWorkerVerticle.toCompletionStage().toCompletableFuture().get();
+    var stopped = false;
     try {
       workerVerticle.getFinished().toCompletionStage().toCompletableFuture().get();
+    } catch (ExecutionException e) {
+      if (!(e.getCause() instanceof WorkerVerticle.WorkerStoppedException)) {
+        throw e;
+      }
+      stopped = true;
+      LOGGER.info(
+          "Tenant: {}, Provider: {}, retry run canceled, a regular run starts after it",
+          tenantId,
+          providerId);
     } finally {
       undeploy(vertx, deploymentId);
       // After undeploying, so no item deferred late is missed
-      SchedulingUtil.scheduleRetryJob(
-          scheduler, tenantId, providerId, workerVerticle.deferredItems());
+      if (!stopped) {
+        SchedulingUtil.scheduleRetryJob(
+            scheduler, tenantId, providerId, workerVerticle.deferredItems());
+      }
+    }
+  }
+
+  /**
+   * @return {@code true} if this is a retry run and a regular run of the provider is waiting for it
+   *     to end. Always {@code false} for a regular run: its own trigger has the key of a waiting
+   *     regular run. Also {@code false} if the job store can't be accessed, so the run goes on.
+   */
+  private boolean isRetryRunToStop(
+      final Scheduler scheduler, final String tenantId, final String providerId) {
+    if (!isRetryRun()) {
+      return false;
+    }
+
+    try {
+      return scheduler.checkExists(SchedulingUtil.regularTriggerKey(tenantId, providerId));
+    } catch (SchedulerException e) {
+      LOGGER.warn(
+          "Tenant: {}, Provider: {}, can't check for a waiting regular run: {}",
+          tenantId,
+          providerId,
+          e.getMessage());
+      return false;
     }
   }
 

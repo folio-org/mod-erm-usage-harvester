@@ -46,7 +46,7 @@ public class JobInfoJobListener extends JobListenerSupport {
     String tenant = jobDetail.getKey().getGroup();
 
     JobInfo jobInfo =
-        createJobInfo(jobDetail)
+        createJobInfo(jobDetail, context.getTrigger())
             .withStartedAt(context.getFireTime())
             .withFinishedAt(
                 Date.from(context.getFireTime().toInstant().plusMillis(context.getJobRunTime())));
@@ -68,24 +68,22 @@ public class JobInfoJobListener extends JobListenerSupport {
     JobDetail jobDetail = context.getJobDetail();
     String tenant = jobDetail.getKey().getGroup();
 
-    JobInfo jobInfo = createJobInfo(jobDetail);
+    JobInfo jobInfo = createJobInfo(jobDetail, context.getTrigger());
     if (PERIODIC.equals(jobInfo.getType())) {
       jobDetail.getJobDataMap().put(DATAKEY_JOB_ID, UUID.randomUUID().toString());
       jobDetail.getJobDataMap().put(DATAKEY_TIMESTAMP, Instant.now().toEpochMilli());
-      JobInfo newJobInfo = createJobInfo(jobDetail);
+      JobInfo newJobInfo = createJobInfo(jobDetail, context.getTrigger());
       upsertJobInfo(newJobInfo.withStartedAt(context.getFireTime()).withNextStart(null), tenant);
     }
     upsertJobInfo(jobInfo.withStartedAt(null).withNextStart(context.getNextFireTime()), tenant);
   }
 
   /**
-   * A {@link HarvestRetryJob} or {@link HarvestDeferredStartJob} only starts a provider run, which
-   * gets its own job info. Without this check, it would be recorded as a provider job with the
-   * provider ID {@code retry::<providerId>} or {@code start::<providerId>}.
+   * A {@link HarvestRetryJob} only starts a provider run, which gets its own job info. Without this
+   * check, it would be recorded as a provider job with the provider ID {@code retry::<providerId>}.
    */
   private static boolean isTriggerOnly(JobExecutionContext context) {
-    final var jobClass = context.getJobDetail().getJobClass();
-    return HarvestRetryJob.class.equals(jobClass) || HarvestDeferredStartJob.class.equals(jobClass);
+    return HarvestRetryJob.class.equals(context.getJobDetail().getJobClass());
   }
 
   private void upsertJobInfo(JobInfo jobInfo, String tenant) {

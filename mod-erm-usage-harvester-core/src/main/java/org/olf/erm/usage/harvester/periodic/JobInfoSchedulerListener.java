@@ -61,7 +61,7 @@ public class JobInfoSchedulerListener extends SchedulerListenerSupport {
     deleteFuture
         .compose(
             rs -> {
-              JobInfo jobInfo = JobInfoUtil.createJobInfo(jobDetail);
+              JobInfo jobInfo = JobInfoUtil.createJobInfo(jobDetail, trigger);
               return JobInfoUtil.upsertJobInfo(
                       vertx,
                       jobInfo

@@ -28,6 +28,8 @@ final class TestWorkerController implements WorkerController {
 
   final List<DeferCall> deferCalls = new ArrayList<>();
 
+  boolean stopRequested = false;
+
   @Override
   public void enqueue(List<QueueItem> items) {
     queueItems.addAll(items);
@@ -62,6 +64,11 @@ final class TestWorkerController implements WorkerController {
   @Override
   public void end() {
     this.endWasCalled = true;
+  }
+
+  @Override
+  public boolean isStopRequested() {
+    return stopRequested;
   }
 
   @Override

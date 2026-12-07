@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
@@ -22,13 +23,17 @@ import org.folio.rest.jaxrs.model.PeriodicConfig;
 import org.olf.erm.usage.harvester.worker.FetchItemBatch;
 import org.quartz.CronScheduleBuilder;
 import org.quartz.DateBuilder;
+import org.quartz.DisallowConcurrentExecution;
 import org.quartz.Job;
 import org.quartz.JobBuilder;
 import org.quartz.JobDetail;
 import org.quartz.JobKey;
+import org.quartz.JobPersistenceException;
+import org.quartz.ObjectAlreadyExistsException;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.SimpleScheduleBuilder;
+import org.quartz.SimpleTrigger;
 import org.quartz.Trigger;
 import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
@@ -60,13 +65,51 @@ public class SchedulingUtil {
   }
 
   /**
+   * @return a provider job: it only carries the tenant and the provider. The data of a run is in
+   *     the trigger that starts it (see {@link #newRunTrigger}), so a regular run waiting for a
+   *     retry run of the same job doesn't get the retry run's items
+   */
+  private static JobDetail createProviderJobDetail(JobKey jobKey) {
+    return JobBuilder.newJob(HarvestProviderJob.class)
+        .withIdentity(jobKey)
+        .usingJobData(DATAKEY_TENANT, jobKey.getGroup())
+        .usingJobData(DATAKEY_PROVIDER_ID, jobKey.getName())
+        .build();
+  }
+
+  /**
+   * @return a builder for a one-shot trigger that starts a run of the provider job now, carrying
+   *     the run's job ID and timestamp. While the job is running, the job store blocks the trigger
+   *     ({@link DisallowConcurrentExecution}), and it fires right after the run.
+   */
+  private static TriggerBuilder<SimpleTrigger> newRunTrigger(JobKey jobKey) {
+    return TriggerBuilder.newTrigger()
+        .forJob(jobKey)
+        .usingJobData(DATAKEY_TIMESTAMP, Instant.now().toEpochMilli())
+        .usingJobData(DATAKEY_JOB_ID, UUID.randomUUID().toString())
+        .startNow()
+        .withSchedule(
+            SimpleScheduleBuilder.simpleSchedule().withMisfireHandlingInstructionFireNow());
+  }
+
+  /**
+   * @return the key of the trigger that starts a regular run of the provider. It exists while a
+   *     regular run is running or waiting to start; the trigger of a retry run has a generated key.
+   */
+  static TriggerKey regularTriggerKey(String tenantId, String providerId) {
+    return new TriggerKey(providerId, tenantId);
+  }
+
+  /**
    * Schedules a regular run of {@link HarvestProviderJob} for the provider.
    *
    * <ul>
    *   <li>If a regular run is already running or waiting to start, it is rejected.
-   *   <li>If a retry run is in progress, the regular run starts once it is over (see {@link
-   *       HarvestDeferredStartJob}).
-   *   <li>A waiting retry job is kept.
+   *   <li>If a retry run is in progress, the regular run's trigger is added to its job. The job
+   *       store blocks it while the retry run is in progress, and it fires right after it. The
+   *       retry run sees the waiting trigger and stops before its next download (see {@link
+   *       HarvestProviderJob}).
+   *   <li>A waiting retry job is deleted: the regular run's fetch list covers its items.
    * </ul>
    *
    * @throws SchedulerException if a regular run for this provider is already scheduled, running or
@@ -74,27 +117,50 @@ public class SchedulingUtil {
    */
   public static void scheduleProviderJob(Scheduler scheduler, String tenantId, String providerId)
       throws SchedulerException {
-    final var jobKey = new JobKey(providerId, tenantId);
-    if (scheduler.checkExists(HarvestDeferredStartJob.startJobKey(tenantId, providerId))) {
-      throw alreadyScheduled(providerId);
+    storeRegularRun(scheduler, tenantId, providerId);
+    if (scheduler.deleteJob(retryJobKey(tenantId, providerId))) {
+      LOGGER.info(
+          "Tenant: {}, Provider: {}, deleted the waiting retry job, the regular run covers its"
+              + " items",
+          tenantId,
+          providerId);
     }
+  }
 
-    if (isRetryRun(scheduler.getJobDetail(jobKey))) {
-      HarvestDeferredStartJob.schedule(scheduler, tenantId, providerId);
-      return;
+  private static void storeRegularRun(Scheduler scheduler, String tenantId, String providerId)
+      throws SchedulerException {
+    final var jobKey = new JobKey(providerId, tenantId);
+    final var trigger =
+        newRunTrigger(jobKey).withIdentity(regularTriggerKey(tenantId, providerId)).build();
+    if (scheduler.checkExists(trigger.getKey())) {
+      throw alreadyScheduled(providerId);
     }
 
     if (scheduler.checkExists(jobKey)) {
-      throw alreadyScheduled(providerId);
+      try {
+        scheduler.scheduleJob(trigger);
+        LOGGER.info(
+            "Tenant: {}, Provider: {}, a retry run is in progress, it is canceled and the regular"
+                + " run starts after it",
+            tenantId,
+            providerId);
+        return;
+      } catch (ObjectAlreadyExistsException e) {
+        throw alreadyScheduled(providerId);
+      } catch (JobPersistenceException e) {
+        if (scheduler.checkExists(jobKey)) {
+          throw e;
+        }
+        // The retry run has ended meanwhile and its job is gone, so store a new job below
+      }
     }
 
-    final var jobDetail = createJobDetail(HarvestProviderJob.class, jobKey, providerId);
-    scheduler.scheduleJob(jobDetail, TriggerBuilder.newTrigger().startNow().build());
+    scheduler.scheduleJob(createProviderJobDetail(jobKey), trigger);
   }
 
   /**
    * Schedules a retry run of {@link HarvestProviderJob} for the provider: it starts with the given
-   * items instead of the provider's fetch list.
+   * items, carried by its trigger, instead of the provider's fetch list.
    *
    * @throws SchedulerException if a job for this provider is already scheduled or running, or the
    *     job can't be stored
@@ -107,12 +173,12 @@ public class SchedulingUtil {
       throw alreadyScheduled(providerId);
     }
 
-    final var jobDetail = createJobDetail(HarvestProviderJob.class, jobKey, providerId);
-    jobDetail
-        .getJobDataMap()
-        .put(DATAKEY_RETRY_ITEMS, RetryItemsCodec.encode(initialItems.items()));
-    jobDetail.getJobDataMap().put(DATAKEY_RETRY_COUNT, initialItems.retryCount());
-    scheduler.scheduleJob(jobDetail, TriggerBuilder.newTrigger().startNow().build());
+    final var trigger =
+        newRunTrigger(jobKey)
+            .usingJobData(DATAKEY_RETRY_ITEMS, RetryItemsCodec.encode(initialItems.items()))
+            .usingJobData(DATAKEY_RETRY_COUNT, initialItems.retryCount())
+            .build();
+    scheduler.scheduleJob(createProviderJobDetail(jobKey), trigger);
   }
 
   private static SchedulerException alreadyScheduled(String providerId) {
@@ -193,12 +259,12 @@ public class SchedulingUtil {
   }
 
   /**
-   * @return {@code true} if the job is a provider job of a retry run, i.e. it carries retry items
+   * @return {@code true} if the job is a provider job with only a retry run, i.e. no regular run is
+   *     running or waiting to start
    */
-  static boolean isRetryRun(JobDetail jobDetail) {
-    return jobDetail != null
-        && HarvestProviderJob.class.equals(jobDetail.getJobClass())
-        && jobDetail.getJobDataMap().containsKey(DATAKEY_RETRY_ITEMS);
+  static boolean isRetryRunOnly(Scheduler scheduler, JobKey jobKey) throws SchedulerException {
+    return isProviderJob(scheduler.getJobDetail(jobKey))
+        && !scheduler.checkExists(regularTriggerKey(jobKey.getGroup(), jobKey.getName()));
   }
 
   /**
@@ -229,7 +295,7 @@ public class SchedulingUtil {
     for (JobKey jobKey : scheduler.getJobKeys(jobGroupEquals(tenantId))) {
       if (!PERIODIC_JOB_KEY.equals(jobKey.getName())
           && !jobKey.getName().startsWith(RETRY_KEY_PREFIX)
-          && !isRetryRun(scheduler.getJobDetail(jobKey))) {
+          && !isRetryRunOnly(scheduler, jobKey)) {
         return true;
       }
     }
@@ -294,7 +360,7 @@ public class SchedulingUtil {
 
   /**
    * Deletes the tenant's periodic job, e.g. when its periodic config is deleted. Pending retries
-   * and deferred starts are kept. Never throws, errors are logged.
+   * are kept. Never throws, errors are logged.
    */
   public static void deletePeriodicJob(String tenantId) {
     try {
@@ -305,41 +371,78 @@ public class SchedulingUtil {
   }
 
   /**
-   * Deletes the tenant's periodic job, its retry jobs and its deferred starts, e.g. when the tenant
-   * is disabled. Runs in progress aren't stopped. Never throws, errors are logged.
+   * Deletes the tenant's periodic job, its retry jobs and its pending provider runs, e.g. when the
+   * tenant is disabled. A pending run is a trigger of a provider job that hasn't fired yet, for
+   * example a regular run waiting for a retry run. Runs in progress aren't stopped. Never throws,
+   * errors are logged.
+   *
+   * @return the job IDs of the pending provider runs that were removed: their job infos were
+   *     written when they were scheduled, and stay behind unless the caller deletes them
    */
-  public static void deleteAllJobs(String tenantId) {
+  public static List<String> deleteAllJobs(String tenantId) {
     try {
-      deleteAllJobs(StdSchedulerFactory.getDefaultScheduler(), tenantId);
+      return deleteAllJobs(StdSchedulerFactory.getDefaultScheduler(), tenantId);
     } catch (SchedulerException e) {
       LOGGER.error("Tenant: {}, unable to get default scheduler: {}", tenantId, e.getMessage());
+      return List.of();
     }
   }
 
   /**
    * @see #deleteAllJobs(String)
    */
-  static void deleteAllJobs(Scheduler scheduler, String tenantId) {
+  static List<String> deleteAllJobs(Scheduler scheduler, String tenantId) {
     deletePeriodicJob(scheduler, tenantId);
+    final List<String> removedJobIds = new ArrayList<>();
     try {
-      final List<JobKey> keys =
-          scheduler.getJobKeys(jobGroupEquals(tenantId)).stream()
-              .filter(
-                  jobKey ->
-                      jobKey.getName().startsWith(RETRY_KEY_PREFIX)
-                          || jobKey.getName().startsWith(HarvestDeferredStartJob.START_KEY_PREFIX))
-              .toList();
-      if (!keys.isEmpty()) {
-        scheduler.deleteJobs(keys);
-        LOGGER.info(
-            "Tenant: {}, deleted {} retry job(s) and deferred start(s)", tenantId, keys.size());
+      final List<JobKey> retryJobKeys = new ArrayList<>();
+      final List<Trigger> pendingRuns = new ArrayList<>();
+      for (JobKey jobKey : scheduler.getJobKeys(jobGroupEquals(tenantId))) {
+        if (jobKey.getName().startsWith(RETRY_KEY_PREFIX)) {
+          retryJobKeys.add(jobKey);
+        } else if (isProviderJob(scheduler.getJobDetail(jobKey))) {
+          pendingRuns.addAll(pendingTriggers(scheduler, jobKey));
+        }
       }
+      if (!retryJobKeys.isEmpty()) {
+        scheduler.deleteJobs(retryJobKeys);
+      }
+      // Removing a job's last trigger removes the job, unless a run of it is in progress. A trigger
+      // that is gone meanwhile has fired, so its job info belongs to a run and is kept.
+      for (Trigger trigger : pendingRuns) {
+        final var jobId = trigger.getJobDataMap().getString(DATAKEY_JOB_ID);
+        if (scheduler.unscheduleJob(trigger.getKey()) && jobId != null) {
+          removedJobIds.add(jobId);
+        }
+      }
+      LOGGER.info(
+          "Tenant: {}, deleted {} retry job(s) and {} pending provider run(s)",
+          tenantId,
+          retryJobKeys.size(),
+          removedJobIds.size());
     } catch (SchedulerException e) {
       LOGGER.error(
-          "Tenant: {}, error deleting retry jobs and deferred starts: {}",
+          "Tenant: {}, error deleting retry jobs and pending provider runs: {}",
           tenantId,
           e.getMessage());
     }
+    return removedJobIds;
+  }
+
+  private static boolean isProviderJob(JobDetail jobDetail) {
+    return jobDetail != null && HarvestProviderJob.class.equals(jobDetail.getJobClass());
+  }
+
+  /**
+   * @return the job's triggers that haven't fired yet. The trigger of a run in progress has fired:
+   *     it stays stored until the run is over.
+   */
+  private static List<Trigger> pendingTriggers(Scheduler scheduler, JobKey jobKey)
+      throws SchedulerException {
+    return scheduler.getTriggersOfJob(jobKey).stream()
+        .filter(trigger -> trigger.getPreviousFireTime() == null)
+        .map(Trigger.class::cast)
+        .toList();
   }
 
   /**

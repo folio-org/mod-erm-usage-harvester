@@ -95,7 +95,7 @@ class OrchestratorTest {
   void testStartWithSuccessAndNonEmptyFetchList() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
     final var downloader = configureDownloader(counterReportsClient);
-    final var uploader = new Uploader(counterReportsClient, controller, logCtx);
+    final var uploader = new Uploader(counterReportsClient, controller::abort, logCtx);
     final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
 
     orchestrator.startWith(queueItems(FETCH_LIST));
@@ -116,7 +116,7 @@ class OrchestratorTest {
   void testStartWithSuccessAndEmptyFetchList() {
     final var counterReportsClient = new TestCounterReportsClient(Collections.emptyList());
     final var downloader = configureDownloader(counterReportsClient);
-    final var uploader = new Uploader(counterReportsClient, controller, logCtx);
+    final var uploader = new Uploader(counterReportsClient, controller::abort, logCtx);
     final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
 
     orchestrator.startWith(queueItems(List.of()));
@@ -133,7 +133,7 @@ class OrchestratorTest {
   void testStartWithFailure() {
     final var counterReportsClient = new TestCounterReportsClient(null);
     final var downloader = configureDownloader(counterReportsClient);
-    final var uploader = new Uploader(counterReportsClient, controller, logCtx);
+    final var uploader = new Uploader(counterReportsClient, controller::abort, logCtx);
     final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
 
     orchestrator.startWith(Future.failedFuture(new IllegalStateException("loading failed")));
@@ -146,6 +146,35 @@ class OrchestratorTest {
   }
 
   @Test
+  void testStopRequestedAbortsTheRunBeforeTheNextDownload() {
+    final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
+    final var recordingEndpoint = new RecordingServiceEndpoint();
+    final var downloads = recordingEndpoint.begins;
+    final var downloader =
+        new Downloader(
+            counterReportsClient,
+            usageDataProvider,
+            recordingEndpoint,
+            logCtx,
+            (t, qi) -> Collections.emptyList());
+    final var uploader = new Uploader(counterReportsClient, controller::abort, logCtx);
+    final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
+    orchestrator.startWith(queueItems(FETCH_LIST));
+
+    controller.queueCallback.apply(controller.queueItems.get(0));
+    controller.stopRequested = true;
+    final var dispatched = controller.queueCallback.apply(controller.queueItems.get(1));
+
+    assertThat(downloads)
+        .as("... only the item before the stop was downloaded")
+        .containsExactly(FETCH_LIST.getFirst().begin());
+    assertThat(dispatched.succeeded()).isTrue();
+    assertThat(controller.abortThrowable)
+        .as("... the run was aborted because of the stop")
+        .isInstanceOf(WorkerVerticle.WorkerStoppedException.class);
+  }
+
+  @Test
   void testReportsOfDownloadCompletingAfterAbortAreNotUploaded() {
     final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
     final var downloader =
@@ -155,7 +184,7 @@ class OrchestratorTest {
             new SingleReportServiceEndpoint(),
             logCtx,
             (t, qi) -> Collections.emptyList());
-    final var uploader = new Uploader(counterReportsClient, controller, logCtx);
+    final var uploader = new Uploader(counterReportsClient, controller::abort, logCtx);
     final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
     orchestrator.startWith(queueItems(FETCH_LIST));
 
@@ -218,7 +247,7 @@ class OrchestratorTest {
 
   private Dispatch dispatchFirstItemWith(
       final Downloader downloader, final TestCounterReportsClient counterReportsClient) {
-    final var uploader = new Uploader(counterReportsClient, controller, logCtx);
+    final var uploader = new Uploader(counterReportsClient, controller::abort, logCtx);
     final var orchestrator = new Orchestrator(downloader, uploader, controller, logCtx);
     orchestrator.startWith(queueItems(FETCH_LIST));
 
@@ -245,6 +274,24 @@ class OrchestratorTest {
   }
 
   private record Dispatch(QueueItem queueItem, Future<Void> dispatched) {}
+
+  /** Records the begin date of every download and returns no reports. */
+  private static class RecordingServiceEndpoint implements ServiceEndpoint {
+
+    private final List<String> begins = new ArrayList<>();
+
+    @Override
+    public Future<List<CounterReport>> fetchReport(
+        String report, String beginDate, String endDate) {
+      begins.add(beginDate);
+      return Future.succeededFuture(List.of());
+    }
+
+    @Override
+    public void close() {
+      // nothing to release
+    }
+  }
 
   private static class FailingServiceEndpoint implements ServiceEndpoint {
 

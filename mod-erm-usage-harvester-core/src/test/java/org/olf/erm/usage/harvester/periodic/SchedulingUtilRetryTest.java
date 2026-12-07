@@ -2,8 +2,10 @@ package org.olf.erm.usage.harvester.periodic;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_JOB_ID;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_RETRY_COUNT;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_RETRY_ITEMS;
+import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_TIMESTAMP;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.MIN_RETRY_DELAY;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.PERIODIC_JOB_KEY;
 
@@ -22,6 +24,7 @@ import org.olf.erm.usage.harvester.worker.FetchItemBatch;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
+import org.quartz.TriggerKey;
 
 /** Tests the retry scheduling of {@link SchedulingUtil} */
 class SchedulingUtilRetryTest {
@@ -30,7 +33,8 @@ class SchedulingUtilRetryTest {
   private static final String PROVIDER = "provider";
   private static final JobKey PROVIDER_JOB_KEY = new JobKey(PROVIDER, TENANT);
   private static final JobKey RETRY_JOB_KEY = SchedulingUtil.retryJobKey(TENANT, PROVIDER);
-  private static final JobKey START_JOB_KEY = HarvestDeferredStartJob.startJobKey(TENANT, PROVIDER);
+  private static final TriggerKey REGULAR_TRIGGER_KEY =
+      SchedulingUtil.regularTriggerKey(TENANT, PROVIDER);
   private static final FetchItem ITEM_1 = new FetchItem("TR", "2025-01-01", "2025-01-31");
   private static final FetchItem ITEM_2 = new FetchItem("DR", "2025-02-01", "2025-02-28");
 
@@ -116,26 +120,71 @@ class SchedulingUtilRetryTest {
   }
 
   @Test
+  void testRegularRunKeepsItsDataInTheTrigger() throws SchedulerException {
+    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+
+    final var jobDetail = scheduler.getJobDetail(PROVIDER_JOB_KEY);
+    assertThat(jobDetail.isConcurrentExectionDisallowed())
+        .as("... Quartz never runs the provider job twice at the same time")
+        .isTrue();
+    assertThat(jobDetail.getJobDataMap()).doesNotContainKeys(DATAKEY_JOB_ID, DATAKEY_TIMESTAMP);
+    assertThat(scheduler.getTrigger(REGULAR_TRIGGER_KEY).getJobDataMap())
+        .containsKeys(DATAKEY_JOB_ID, DATAKEY_TIMESTAMP)
+        .doesNotContainKey(DATAKEY_RETRY_ITEMS);
+    assertThat(SchedulingUtil.isRetryRunOnly(scheduler, PROVIDER_JOB_KEY)).isFalse();
+  }
+
+  @Test
+  void testRetryRunKeepsItsDataInTheTrigger() throws SchedulerException {
+    scheduleRetryRun();
+
+    assertThat(scheduler.getJobDetail(PROVIDER_JOB_KEY).getJobDataMap())
+        .doesNotContainKeys(DATAKEY_RETRY_ITEMS, DATAKEY_RETRY_COUNT, DATAKEY_JOB_ID);
+    final var data = TestSchedulers.retryRunTrigger(scheduler, PROVIDER_JOB_KEY).getJobDataMap();
+    assertThat(RetryItemsCodec.decode(data.getString(DATAKEY_RETRY_ITEMS))).containsExactly(ITEM_1);
+    assertThat(data.getInt(DATAKEY_RETRY_COUNT)).isEqualTo(1);
+    assertThat(data).containsKeys(DATAKEY_JOB_ID, DATAKEY_TIMESTAMP);
+    assertThat(scheduler.checkExists(REGULAR_TRIGGER_KEY)).isFalse();
+    assertThat(SchedulingUtil.isRetryRunOnly(scheduler, PROVIDER_JOB_KEY)).isTrue();
+  }
+
+  @Test
   void testRegularRunIsRejectedWhileARegularRunIsInProgress() throws SchedulerException {
     SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
 
     assertThatThrownBy(() -> SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER))
         .isInstanceOf(SchedulerException.class);
-    assertThat(scheduler.checkExists(START_JOB_KEY)).isFalse();
+    assertThat(scheduler.getTriggersOfJob(PROVIDER_JOB_KEY)).hasSize(1);
   }
 
   @Test
   void testRegularRunWaitsForARetryRunInProgress() throws SchedulerException {
     scheduleRetryRun();
+    final var retryRunJobId =
+        TestSchedulers.retryRunTrigger(scheduler, PROVIDER_JOB_KEY)
+            .getJobDataMap()
+            .getString(DATAKEY_JOB_ID);
 
     SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
 
-    assertThat(scheduler.checkExists(START_JOB_KEY))
-        .as("... the regular run waits for the retry run")
-        .isTrue();
-    assertThat(SchedulingUtil.isRetryRun(scheduler.getJobDetail(PROVIDER_JOB_KEY)))
+    assertThat(scheduler.getTriggersOfJob(PROVIDER_JOB_KEY))
+        .as("... the regular run is a second trigger of the retry run's job")
+        .hasSize(2);
+    final var regularData = scheduler.getTrigger(REGULAR_TRIGGER_KEY).getJobDataMap();
+    assertThat(regularData)
+        .as("... the regular run doesn't get the retry items")
+        .doesNotContainKeys(DATAKEY_RETRY_ITEMS, DATAKEY_RETRY_COUNT);
+    assertThat(regularData.getString(DATAKEY_JOB_ID))
+        .as("... the regular run gets a job info of its own")
+        .isNotEqualTo(retryRunJobId);
+    assertThat(
+            RetryItemsCodec.decode(
+                TestSchedulers.retryRunTrigger(scheduler, PROVIDER_JOB_KEY)
+                    .getJobDataMap()
+                    .getString(DATAKEY_RETRY_ITEMS)))
         .as("... the retry run isn't touched")
-        .isTrue();
+        .containsExactly(ITEM_1);
+    assertThat(SchedulingUtil.isRetryRunOnly(scheduler, PROVIDER_JOB_KEY)).isFalse();
   }
 
   @Test
@@ -148,13 +197,26 @@ class SchedulingUtilRetryTest {
   }
 
   @Test
-  void testRegularRunKeepsAWaitingRetryJob() throws SchedulerException {
+  void testRegularRunDeletesTheWaitingRetryJob() throws SchedulerException {
     SchedulingUtil.scheduleRetryJob(
         scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
 
     SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
 
     assertThat(scheduler.checkExists(PROVIDER_JOB_KEY)).isTrue();
+    assertThat(scheduler.checkExists(RETRY_JOB_KEY))
+        .as("... the regular run's fetch list covers the items of the retry job")
+        .isFalse();
+  }
+
+  @Test
+  void testRejectedRegularRunKeepsTheWaitingRetryJob() throws SchedulerException {
+    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryJob(
+        scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
+
+    assertThatThrownBy(() -> SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER))
+        .isInstanceOf(SchedulerException.class);
     assertThat(scheduler.checkExists(RETRY_JOB_KEY)).isTrue();
   }
 
@@ -190,15 +252,51 @@ class SchedulingUtilRetryTest {
     SchedulingUtil.scheduleRetryJob(
         scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
     scheduleRetryRun();
+    final var retryRunTriggerKey =
+        TestSchedulers.retryRunTrigger(scheduler, PROVIDER_JOB_KEY).getKey();
+    TestSchedulers.markFired(scheduler, retryRunTriggerKey);
     SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    final var regularRunJobId =
+        scheduler.getTrigger(REGULAR_TRIGGER_KEY).getJobDataMap().getString(DATAKEY_JOB_ID);
 
-    SchedulingUtil.deleteAllJobs(scheduler, TENANT);
+    final var removedJobIds = SchedulingUtil.deleteAllJobs(scheduler, TENANT);
 
+    assertThat(removedJobIds)
+        .as("... only the job info of the removed run is to be deleted")
+        .containsExactly(regularRunJobId);
     assertThat(scheduler.checkExists(new JobKey(PERIODIC_JOB_KEY, TENANT))).isFalse();
     assertThat(scheduler.checkExists(RETRY_JOB_KEY)).isFalse();
-    assertThat(scheduler.checkExists(START_JOB_KEY)).isFalse();
-    assertThat(scheduler.checkExists(PROVIDER_JOB_KEY))
+    assertThat(scheduler.checkExists(retryRunTriggerKey))
         .as("... the run in progress isn't stopped")
         .isTrue();
+    assertThat(scheduler.checkExists(REGULAR_TRIGGER_KEY))
+        .as("... the regular run waiting for it is removed")
+        .isFalse();
+  }
+
+  @Test
+  void testDeleteAllJobsRemovesProviderRunsThatHaveNotStarted() throws SchedulerException {
+    SchedulingUtil.scheduleTenantJob(scheduler, TENANT);
+    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleProviderJob(
+        scheduler, TENANT, "other-provider", new FetchItemBatch(List.of(ITEM_1), 1, null));
+
+    assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT)).hasSize(2);
+
+    assertThat(scheduler.checkExists(PROVIDER_JOB_KEY)).isFalse();
+    assertThat(scheduler.checkExists(new JobKey("other-provider", TENANT))).isFalse();
+    assertThat(scheduler.checkExists(new JobKey(SchedulingUtil.TENANT_JOB_KEY, TENANT)))
+        .as("... only provider runs are removed")
+        .isTrue();
+  }
+
+  @Test
+  void testDeleteAllJobsKeepsARegularRunInProgress() throws SchedulerException {
+    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    TestSchedulers.markFired(scheduler, REGULAR_TRIGGER_KEY);
+
+    assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT)).isEmpty();
+
+    assertThat(scheduler.checkExists(REGULAR_TRIGGER_KEY)).isTrue();
   }
 }

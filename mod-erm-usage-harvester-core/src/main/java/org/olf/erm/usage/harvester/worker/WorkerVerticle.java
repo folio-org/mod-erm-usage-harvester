@@ -13,6 +13,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
@@ -51,6 +52,8 @@ public class WorkerVerticle extends AbstractVerticle {
 
   private final FetchItemBatch initialItemsPassedIn;
 
+  private final BooleanSupplier stopRequested;
+
   // Set in start() on the Vert.x context, read by getFinished() and deferredItems() on the Quartz
   // thread.
   private final AtomicReference<DefaultWorkerController> controller = new AtomicReference<>();
@@ -66,35 +69,11 @@ public class WorkerVerticle extends AbstractVerticle {
    * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
    *     parallel
    * @param errorHandlingLoader loads the tenant's error handling settings
-   */
-  public WorkerVerticle(
-      final ExtCounterReportsClient counterReportsClient,
-      final ExtUsageDataProvidersClient usageDataProvidersClient,
-      final String tenantId,
-      final UsageDataProvider usageDataProvider,
-      final int initialConcurrency,
-      final ErrorHandlingLoader errorHandlingLoader) {
-    this(
-        counterReportsClient,
-        usageDataProvidersClient,
-        tenantId,
-        usageDataProvider,
-        initialConcurrency,
-        errorHandlingLoader,
-        FetchItemBatch.EMPTY);
-  }
-
-  /**
-   * @param counterReportsClient the client to retrieve counter reports
-   * @param usageDataProvidersClient the client to update the usage data providers state
-   * @param tenantId the tenants ID
-   * @param usageDataProvider the usage data provider itself, needed by the counter reports client
-   *     to create a fetch list
-   * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
-   *     parallel
-   * @param errorHandlingLoader loads the tenant's error handling settings
    * @param initialItemsPassedIn the items to fetch; if empty, the run starts with the provider's
    *     fetch list
+   * @param stopRequested asked on the verticle's worker thread before each download, so it may
+   *     block; once it answers {@code true}, the run is aborted and {@link #getFinished()} fails
+   *     with a {@link WorkerStoppedException}
    */
   public WorkerVerticle(
       final ExtCounterReportsClient counterReportsClient,
@@ -103,7 +82,9 @@ public class WorkerVerticle extends AbstractVerticle {
       final UsageDataProvider usageDataProvider,
       final int initialConcurrency,
       final ErrorHandlingLoader errorHandlingLoader,
-      final FetchItemBatch initialItemsPassedIn) {
+      final FetchItemBatch initialItemsPassedIn,
+      final BooleanSupplier stopRequested) {
+    this.stopRequested = requireNonNull(stopRequested);
     this.counterReportsClient = counterReportsClient;
     this.usageDataProvidersClient = usageDataProvidersClient;
     this.usageDataProvider = usageDataProvider;
@@ -125,10 +106,10 @@ public class WorkerVerticle extends AbstractVerticle {
         updateUDPLastHarvestingDate();
       }
 
-      final var ctrl = new DefaultWorkerController(vertx, initialConcurrency);
+      final var ctrl = new DefaultWorkerController(vertx, initialConcurrency, stopRequested);
       controller.set(ctrl);
 
-      final var uploader = new Uploader(counterReportsClient, ctrl, logCtx);
+      final var uploader = new Uploader(counterReportsClient, ctrl::abort, logCtx);
       final var errorHandler =
           DownloadErrorHandler.create(
               logCtx, ctrl, serviceEndpoint.getErrorHandlingStrategy(usageDataProvider));
@@ -177,7 +158,13 @@ public class WorkerVerticle extends AbstractVerticle {
         .future()
         .onSuccess(v -> LOGGER.info(logCtx.createMsg("Processing completed")))
         .onFailure(
-            t -> LOGGER.error(logCtx.createMsg("Error during processing, {}", t.getMessage()), t));
+            t -> {
+              if (t instanceof WorkerStoppedException) {
+                LOGGER.info(logCtx.createMsg("Processing stopped on request"));
+              } else {
+                LOGGER.error(logCtx.createMsg("Error during processing, {}", t.getMessage()), t);
+              }
+            });
   }
 
   /**
@@ -216,5 +203,12 @@ public class WorkerVerticle extends AbstractVerticle {
   @FunctionalInterface
   public interface ErrorHandlingLoader {
     Future<ErrorHandling> load(Context context);
+  }
+
+  /** The cause of a run that was aborted because a stop was requested */
+  public static final class WorkerStoppedException extends RuntimeException {
+    WorkerStoppedException() {
+      super("The run was stopped on request");
+    }
   }
 }

@@ -48,12 +48,13 @@ class HarvestRetryJobTest {
   void testStartsRetryRunIfProviderIsFree() throws SchedulerException {
     createJob().startRetryRun(scheduler);
 
-    final var jobDetail = scheduler.getJobDetail(PROVIDER_JOB_KEY);
-    assertThat(jobDetail.getJobClass()).isEqualTo(HarvestProviderJob.class);
-    assertThat(RetryItemsCodec.decode(jobDetail.getJobDataMap().getString(DATAKEY_RETRY_ITEMS)))
+    assertThat(scheduler.getJobDetail(PROVIDER_JOB_KEY).getJobClass())
+        .isEqualTo(HarvestProviderJob.class);
+    final var data = TestSchedulers.retryRunTrigger(scheduler, PROVIDER_JOB_KEY).getJobDataMap();
+    assertThat(RetryItemsCodec.decode(data.getString(DATAKEY_RETRY_ITEMS)))
         .as("... the retry run harvests the retry items")
         .containsExactlyElementsOf(ITEMS);
-    assertThat(jobDetail.getJobDataMap().getInt(DATAKEY_RETRY_COUNT)).isEqualTo(3);
+    assertThat(data.getInt(DATAKEY_RETRY_COUNT)).isEqualTo(3);
   }
 
   @Test
@@ -62,20 +63,13 @@ class HarvestRetryJobTest {
 
     createJob().startRetryRun(scheduler);
 
-    assertThat(SchedulingUtil.isRetryRun(scheduler.getJobDetail(PROVIDER_JOB_KEY)))
+    assertThat(scheduler.getTriggersOfJob(PROVIDER_JOB_KEY))
         .as("... the regular run in progress is left as it is")
-        .isFalse();
-  }
-
-  @Test
-  void testDropsItemsWhileARegularRunIsWaiting() throws SchedulerException {
-    HarvestDeferredStartJob.schedule(scheduler, TENANT, PROVIDER);
-
-    createJob().startRetryRun(scheduler);
-
-    assertThat(scheduler.checkExists(PROVIDER_JOB_KEY))
-        .as("... no retry run takes the place of the waiting regular run")
-        .isFalse();
+        .singleElement()
+        .satisfies(
+            trigger ->
+                assertThat(trigger.getKey())
+                    .isEqualTo(SchedulingUtil.regularTriggerKey(TENANT, PROVIDER)));
   }
 
   @Test
@@ -86,10 +80,10 @@ class HarvestRetryJobTest {
 
     createJob().startRetryRun(scheduler);
 
+    assertThat(scheduler.getTriggersOfJob(PROVIDER_JOB_KEY)).hasSize(1);
     assertThat(
             RetryItemsCodec.decode(
-                scheduler
-                    .getJobDetail(PROVIDER_JOB_KEY)
+                TestSchedulers.retryRunTrigger(scheduler, PROVIDER_JOB_KEY)
                     .getJobDataMap()
                     .getString(DATAKEY_RETRY_ITEMS)))
         .containsExactlyElementsOf(otherItems);

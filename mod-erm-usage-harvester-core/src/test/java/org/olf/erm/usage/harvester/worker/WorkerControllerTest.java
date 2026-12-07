@@ -50,9 +50,21 @@ class WorkerControllerTest {
 
   private DefaultWorkerController controller;
 
+  private final AtomicBoolean stopRequested = new AtomicBoolean();
+
   @BeforeEach
   void beforeTest() {
-    controller = new DefaultWorkerController(VERTX, 2);
+    stopRequested.set(false);
+    controller = new DefaultWorkerController(VERTX, 2, stopRequested::get);
+  }
+
+  @Test
+  void testIsStopRequestedAsksTheGivenCheck() {
+    assertThat(controller.isStopRequested()).isFalse();
+
+    stopRequested.set(true);
+
+    assertThat(controller.isStopRequested()).isTrue();
   }
 
   @Test
