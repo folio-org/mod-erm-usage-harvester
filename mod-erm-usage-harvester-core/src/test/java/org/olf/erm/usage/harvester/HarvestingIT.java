@@ -500,6 +500,7 @@ public class HarvestingIT {
     assertThat(countVertxInstances()).isEqualTo(vertxInstancesBefore);
   }
 
+  @SuppressWarnings("java:S3415") // SonarQube false positive
   @Test
   public void testRegularRunCancelsTheRetryRunInProgress() throws SchedulerException {
     WorkerVerticleITProviderGated.reset();

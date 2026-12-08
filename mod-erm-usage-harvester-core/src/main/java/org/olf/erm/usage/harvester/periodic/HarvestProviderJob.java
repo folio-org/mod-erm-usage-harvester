@@ -2,6 +2,8 @@ package org.olf.erm.usage.harvester.periodic;
 
 import static io.vertx.core.ThreadingModel.WORKER;
 import static java.util.Objects.requireNonNull;
+import static org.olf.erm.usage.harvester.worker.WorkerVerticle.RunOptions;
+import static org.olf.erm.usage.harvester.worker.WorkerVerticle.TenantServices;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.WorkerStoppedException;
 
 import io.vertx.core.Context;
@@ -96,14 +98,13 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     final var jobState = new JobStateMachine(scheduler, tenantId, providerId, isRetryRun());
     final var workerVerticle =
         new WorkerVerticle(
-            counterReportsClient,
-            usageDataProvidersClient,
-            tenantId,
+            new TenantServices(
+                tenantId,
+                counterReportsClient,
+                usageDataProvidersClient,
+                ctx -> ErrorHandlingPgUtil.get(ctx, tenantId)),
             usageDataProvider,
-            INITIAL_CONCURRENCY,
-            ctx -> ErrorHandlingPgUtil.get(ctx, tenantId),
-            getInitialItems(),
-            jobState::stopReason);
+            new RunOptions(getInitialItems(), INITIAL_CONCURRENCY, jobState::stopReason));
     final Future<String> deployedWorkerVerticle =
         vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER));
 

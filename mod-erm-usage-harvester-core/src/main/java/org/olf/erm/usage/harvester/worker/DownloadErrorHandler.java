@@ -41,12 +41,12 @@ interface DownloadErrorHandler {
       final LoggerContext logCtx,
       final WorkerController controller,
       final ErrorHandlingStrategy strategy) {
-    return new DefaultErrorHandler(logCtx, controller, strategy);
+    return new DefaultDownloadErrorHandler(logCtx, controller, strategy);
   }
 
-  class DefaultErrorHandler implements DownloadErrorHandler {
+  class DefaultDownloadErrorHandler implements DownloadErrorHandler {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultErrorHandler.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultDownloadErrorHandler.class);
 
     private final LoggerContext logCtx;
 
@@ -142,7 +142,7 @@ interface DownloadErrorHandler {
       return Collections.emptyList();
     }
 
-    private DefaultErrorHandler(
+    private DefaultDownloadErrorHandler(
         final LoggerContext logCtx,
         final WorkerController controller,
         final ErrorHandlingStrategy strategy) {
