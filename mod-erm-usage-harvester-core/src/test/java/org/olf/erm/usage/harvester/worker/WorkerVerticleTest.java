@@ -16,6 +16,7 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.folio.rest.jaxrs.model.ErrorHandling;
@@ -86,7 +87,7 @@ class WorkerVerticleTest {
                 Future.succeededFuture(
                     new ErrorHandling().withMaxFailedAttempts(MAX_FAILED_ATTEMPTS))),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     final var run = runToEnd(workerVerticle);
     run.finished().await();
@@ -118,7 +119,7 @@ class WorkerVerticleTest {
             1,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     final String deploymentId = deploy(workerVerticle).await();
     workerVerticle.getFinished().await();
@@ -150,7 +151,7 @@ class WorkerVerticleTest {
             1,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     assertThatThrownBy(runToEnd(workerVerticle).finished()::await).hasMessage(FETCH_LIST_FAILURE);
 
@@ -172,7 +173,7 @@ class WorkerVerticleTest {
             loadErrorHandling(
                 Future.failedFuture(new IllegalStateException(ERROR_HANDLING_FAILURE))),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     assertThatThrownBy(runToEnd(workerVerticle).finished()::await)
         .hasMessage(ERROR_HANDLING_FAILURE);
@@ -194,7 +195,7 @@ class WorkerVerticleTest {
             1,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     runToEnd(workerVerticle).finished().await();
 
@@ -224,7 +225,7 @@ class WorkerVerticleTest {
             2,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     assertThatThrownBy(runToEnd(workerVerticle).finished()::await)
         .hasMessage("Stopping after 5 failed uploads in a row");
@@ -260,7 +261,7 @@ class WorkerVerticleTest {
               return Future.succeededFuture(new ErrorHandling());
             },
             new FetchItemBatch(initialItems, 2, DUE_AT),
-            () -> false);
+            Optional::empty);
 
     runToEnd(workerVerticle).finished().await();
 
@@ -297,7 +298,7 @@ class WorkerVerticleTest {
                 Future.succeededFuture(
                     new ErrorHandling().withMaxFailedAttempts(MAX_FAILED_ATTEMPTS))),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     runToEnd(workerVerticle).finished().await();
 
@@ -328,7 +329,7 @@ class WorkerVerticleTest {
             loadErrorHandling(
                 Future.failedFuture(new IllegalStateException(ERROR_HANDLING_FAILURE))),
             new FetchItemBatch(List.of(item), 0, DUE_AT),
-            () -> false);
+            Optional::empty);
 
     runToEnd(workerVerticle).finished().await();
 
@@ -355,7 +356,7 @@ class WorkerVerticleTest {
                     1,
                     errorHandlingLoader,
                     null,
-                    () -> false))
+                    Optional::empty))
         .isInstanceOf(NullPointerException.class);
   }
 
@@ -387,7 +388,7 @@ class WorkerVerticleTest {
             1,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     final var previousClock = ClockProvider.getClock();
     ClockProvider.setClock(Clock.fixed(DUE_AT, ZoneOffset.UTC));
@@ -430,7 +431,7 @@ class WorkerVerticleTest {
             1,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             new FetchItemBatch(List.of(deferredFirst, deferredSecond, abortingItem), 1, DUE_AT),
-            () -> false);
+            Optional::empty);
 
     final var previousClock = ClockProvider.getClock();
     ClockProvider.setClock(Clock.fixed(DUE_AT, ZoneOffset.UTC));
@@ -476,7 +477,7 @@ class WorkerVerticleTest {
         1,
         loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
         FetchItemBatch.EMPTY,
-        () -> false);
+        Optional::empty);
   }
 
   @Test
@@ -490,7 +491,7 @@ class WorkerVerticleTest {
             1,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     assertThatThrownBy(deploy(workerVerticle)::await).hasMessage(START_FAILURE);
     assertThat(WorkerVerticleITProviderLifecycle.CREATED.get()).isEqualTo(1);
@@ -528,7 +529,7 @@ class WorkerVerticleTest {
             1,
             loadErrorHandling(Future.succeededFuture(new ErrorHandling())),
             FetchItemBatch.EMPTY,
-            () -> false);
+            Optional::empty);
 
     assertThatThrownBy(deploy(workerVerticle)::await).hasMessageContaining(expectedMessage);
     assertThat(vertx.deploymentIDs()).isEmpty();

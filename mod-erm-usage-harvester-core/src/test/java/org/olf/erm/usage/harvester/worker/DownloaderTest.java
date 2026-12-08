@@ -110,7 +110,7 @@ class DownloaderTest {
     final var serviceEndpoint = new TestServiceEndpoint(List.of(COUNTER_REPORT), null);
     final var downloader = configureDownloader(null, serviceEndpoint);
 
-    final var receivedFuture = downloader.downloadReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
+    final var receivedFuture = downloader.downloadReports(QueueItem.of(FETCH_LIST.getFirst(), 1));
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(receivedFuture.result())
         .as("... it contains the expected result")
@@ -123,7 +123,7 @@ class DownloaderTest {
     final var serviceEndpoint = new TestServiceEndpoint(null, ex);
     final var downloader = configureDownloader(null, serviceEndpoint);
 
-    final var receivedFuture = downloader.downloadReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
+    final var receivedFuture = downloader.downloadReports(QueueItem.of(FETCH_LIST.getFirst(), 1));
 
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(HANDLER_CALLS)
@@ -144,7 +144,7 @@ class DownloaderTest {
   void testFetchReportWithSynchronousThrow(final Throwable thrown) {
     final var downloader = configureDownloader(null, new ThrowingServiceEndpoint(thrown));
 
-    final var receivedFuture = downloader.downloadReport(QueueItem.of(FETCH_LIST.getFirst(), 1));
+    final var receivedFuture = downloader.downloadReports(QueueItem.of(FETCH_LIST.getFirst(), 1));
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
     assertThat(HANDLER_CALLS)
         .as("... the error handler was called exactly once with the thrown exception")

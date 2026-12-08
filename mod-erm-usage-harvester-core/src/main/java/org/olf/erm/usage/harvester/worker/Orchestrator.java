@@ -2,6 +2,7 @@ package org.olf.erm.usage.harvester.worker;
 
 import static org.olf.erm.usage.harvester.ExceptionUtil.getMessageOrToString;
 import static org.olf.erm.usage.harvester.worker.WorkerController.QueueItem;
+import static org.olf.erm.usage.harvester.worker.WorkerVerticle.WorkerStoppedException;
 
 import io.vertx.core.Future;
 import java.util.List;
@@ -71,16 +72,27 @@ final class Orchestrator {
    * the outcome.
    */
   private Future<Void> dispatch(final QueueItem queueItem) {
-    if (controller.isStopRequested()) {
-      LOGGER.info(logCtx.createMsg("Stop requested, aborting the run before {}", queueItem.item()));
-      controller.abort(new WorkerVerticle.WorkerStoppedException());
-      return Future.succeededFuture();
-    }
-
-    return Future.succeededFuture(queueItem)
-        .compose(downloader::downloadReport)
-        .compose(reports -> uploadUnlessAborted(reports, queueItem))
+    return Future.succeededFuture()
+        .map(v -> controller.stopReason())
+        .compose(
+            stopReason ->
+                stopReason
+                    .map(reason -> abortRun(queueItem, reason))
+                    .orElseGet(() -> process(queueItem)))
         .onFailure(t -> onDispatchFailure(t, queueItem));
+  }
+
+  private Future<Void> abortRun(final QueueItem queueItem, final String reason) {
+    final var message = "Stopped before downloading " + queueItem.item() + ": " + reason;
+    LOGGER.info(logCtx.createMsg("{}, aborting the run", message));
+    controller.abort(new WorkerStoppedException(message));
+    return Future.succeededFuture();
+  }
+
+  private Future<Void> process(final QueueItem queueItem) {
+    return downloader
+        .downloadReports(queueItem)
+        .compose(reports -> uploadUnlessAborted(reports, queueItem));
   }
 
   private void onDispatchFailure(final Throwable throwable, final QueueItem queueItem) {

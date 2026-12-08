@@ -54,8 +54,7 @@ public abstract class AbstractHarvestJob implements Job {
 
   /**
    * @return the items to retry with their retry count, or empty items (start with the provider's
-   *     fetch list) if the job carries none, or they can't be decoded
-   * @throws IllegalArgumentException if {@link RetryItemsCodec#decode(String)} failed
+   *     fetch list) if the job carries none
    */
   FetchItemBatch getInitialItems() {
     if (retryItems == null) {

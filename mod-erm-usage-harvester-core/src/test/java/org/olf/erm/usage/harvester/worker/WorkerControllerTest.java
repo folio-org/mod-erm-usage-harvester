@@ -17,6 +17,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -50,21 +51,21 @@ class WorkerControllerTest {
 
   private DefaultWorkerController controller;
 
-  private final AtomicBoolean stopRequested = new AtomicBoolean();
+  private final AtomicReference<Optional<String>> stopReason = new AtomicReference<>();
 
   @BeforeEach
   void beforeTest() {
-    stopRequested.set(false);
-    controller = new DefaultWorkerController(VERTX, 2, stopRequested::get);
+    stopReason.set(Optional.empty());
+    controller = new DefaultWorkerController(VERTX, 2, stopReason::get);
   }
 
   @Test
-  void testIsStopRequestedAsksTheGivenCheck() {
-    assertThat(controller.isStopRequested()).isFalse();
+  void testStopReasonAsksTheGivenCheck() {
+    assertThat(controller.stopReason()).isEmpty();
 
-    stopRequested.set(true);
+    stopReason.set(Optional.of("the tenant was disabled"));
 
-    assertThat(controller.isStopRequested()).isTrue();
+    assertThat(controller.stopReason()).contains("the tenant was disabled");
   }
 
   @Test

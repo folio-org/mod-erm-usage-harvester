@@ -12,8 +12,9 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
@@ -52,7 +53,7 @@ public class WorkerVerticle extends AbstractVerticle {
 
   private final FetchItemBatch initialItemsPassedIn;
 
-  private final BooleanSupplier stopRequested;
+  private final Supplier<Optional<String>> stopReason;
 
   // Set in start() on the Vert.x context, read by getFinished() and deferredItems() on the Quartz
   // thread.
@@ -71,9 +72,9 @@ public class WorkerVerticle extends AbstractVerticle {
    * @param errorHandlingLoader loads the tenant's error handling settings
    * @param initialItemsPassedIn the items to fetch; if empty, the run starts with the provider's
    *     fetch list
-   * @param stopRequested asked on the verticle's worker thread before each download, so it may
-   *     block; once it answers {@code true}, the run is aborted and {@link #getFinished()} fails
-   *     with a {@link WorkerStoppedException}
+   * @param stopReason asked on the verticle's worker thread before each download, so it may block;
+   *     once it answers with a reason, the run is aborted and {@link #getFinished()} fails with a
+   *     {@link WorkerStoppedException} whose message contains the reason
    */
   public WorkerVerticle(
       final ExtCounterReportsClient counterReportsClient,
@@ -83,8 +84,8 @@ public class WorkerVerticle extends AbstractVerticle {
       final int initialConcurrency,
       final ErrorHandlingLoader errorHandlingLoader,
       final FetchItemBatch initialItemsPassedIn,
-      final BooleanSupplier stopRequested) {
-    this.stopRequested = requireNonNull(stopRequested);
+      final Supplier<Optional<String>> stopReason) {
+    this.stopReason = requireNonNull(stopReason);
     this.counterReportsClient = counterReportsClient;
     this.usageDataProvidersClient = usageDataProvidersClient;
     this.usageDataProvider = usageDataProvider;
@@ -106,7 +107,7 @@ public class WorkerVerticle extends AbstractVerticle {
         updateUDPLastHarvestingDate();
       }
 
-      final var ctrl = new DefaultWorkerController(vertx, initialConcurrency, stopRequested);
+      final var ctrl = new DefaultWorkerController(vertx, initialConcurrency, stopReason);
       controller.set(ctrl);
 
       final var uploader = new Uploader(counterReportsClient, ctrl::abort, logCtx);
@@ -160,7 +161,7 @@ public class WorkerVerticle extends AbstractVerticle {
         .onFailure(
             t -> {
               if (t instanceof WorkerStoppedException) {
-                LOGGER.info(logCtx.createMsg("Processing stopped on request"));
+                LOGGER.info(logCtx.createMsg("Processing stopped: {}", t.getMessage()));
               } else {
                 LOGGER.error(logCtx.createMsg("Error during processing, {}", t.getMessage()), t);
               }
@@ -205,10 +206,10 @@ public class WorkerVerticle extends AbstractVerticle {
     Future<ErrorHandling> load(Context context);
   }
 
-  /** The cause of a run that was aborted because a stop was requested */
+  /** The cause of a run that was aborted because a stop was requested; the message says why */
   public static final class WorkerStoppedException extends RuntimeException {
-    WorkerStoppedException() {
-      super("The run was stopped on request");
+    WorkerStoppedException(final String message) {
+      super(message);
     }
   }
 }

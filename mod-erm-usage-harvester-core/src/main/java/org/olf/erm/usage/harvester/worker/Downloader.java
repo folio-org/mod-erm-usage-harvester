@@ -79,12 +79,12 @@ final class Downloader {
   }
 
   /**
-   * Downloads a report from a provider using the {@link ServiceEndpoint} to do so.
+   * Downloads reports from a provider using the {@link ServiceEndpoint} to do so.
    *
    * @param queueItem the queue item to download the report for
    * @return a future list of counter reports
    */
-  Future<List<CounterReport>> downloadReport(final QueueItem queueItem) {
+  Future<List<CounterReport>> downloadReports(final QueueItem queueItem) {
     final var item = queueItem.item();
     LOGGER.info(logCtx.createMsg("processing {}", item));
     // compose: an exception thrown by the endpoint itself is handled like a failed fetch

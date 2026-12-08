@@ -6,11 +6,12 @@ import io.vertx.core.Vertx;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.olf.erm.usage.harvester.FetchItem;
 
 /**
@@ -76,9 +77,9 @@ interface WorkerController {
   List<DeferredQueueItem> deferred();
 
   /**
-   * @return {@code true} if there was a stop requested, {@code false} otherwise
+   * @return why the run has to stop, or empty if it may go on
    */
-  boolean isStopRequested();
+  Optional<String> stopReason();
 
   final class DefaultWorkerController implements WorkerController {
 
@@ -96,19 +97,21 @@ interface WorkerController {
 
     private final List<DeferredQueueItem> deferred;
 
-    private final BooleanSupplier stopRequested;
+    private final Supplier<Optional<String>> stopReason;
 
     /**
      * @param vertx the entry point to the Vert.x core
      * @param initialConcurrency the initial concurrency
-     * @param stopRequested answers {@link #isStopRequested()}; it may block, so it is only asked on
-     *     a worker thread
+     * @param stopReason answers {@link #stopReason()}; it may block, so it is only asked on a
+     *     worker thread
      */
     DefaultWorkerController(
-        final Vertx vertx, final int initialConcurrency, final BooleanSupplier stopRequested) {
+        final Vertx vertx,
+        final int initialConcurrency,
+        final Supplier<Optional<String>> stopReason) {
       this.vertx = vertx;
       this.maxConcurrency = initialConcurrency;
-      this.stopRequested = stopRequested;
+      this.stopReason = stopReason;
 
       this.currentTasks = new AtomicInteger(0);
       this.queue = new LinkedBlockingQueue<>();
@@ -217,8 +220,8 @@ interface WorkerController {
 
     /** {@inheritDoc} */
     @Override
-    public boolean isStopRequested() {
-      return stopRequested.getAsBoolean();
+    public Optional<String> stopReason() {
+      return stopReason.get();
     }
 
     /**

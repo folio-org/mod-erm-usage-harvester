@@ -183,7 +183,7 @@ public class SchedulingUtil {
   }
 
   private static SchedulerException alreadyScheduled(String providerId) {
-    return new SchedulerException(
+    return new ObjectAlreadyExistsException(
         "A job for provider with id '" + providerId + "' is already scheduled/running");
   }
 

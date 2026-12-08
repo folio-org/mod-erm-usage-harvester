@@ -503,6 +503,9 @@ public class HarvestingIT {
   public void testRegularRunCancelsTheRetryRunInProgress(TestContext context)
       throws SchedulerException {
     WorkerVerticleITProviderGated.reset();
+    // The run's downloads are deferred once the gate opens, so the stopped run has deferred items
+    // and must decide against a retry
+    WorkerVerticleITProviderGated.DEFER_GATED = true;
     final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     final var providerId = usageDataProvider.getId();
     usageDataProvider
@@ -548,23 +551,94 @@ public class HarvestingIT {
       WorkerVerticleITProviderGated.GATE.complete(null);
     }
 
-    // The canceled retry run, then the regular run
-    waitUntil(context, 100, 30000, () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
+    try {
+      // The canceled retry run, then the regular run
+      waitUntil(context, 100, 30000, () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
 
-    final var fetched = WorkerVerticleITProviderGated.FETCHED;
-    assertThat(fetched)
-        .as("... the retry run stopped before downloading its queued item")
-        .doesNotContain(queuedRetryItem);
-    assertThat(fetched.subList(4, fetched.size()))
-        .as("... the regular run harvested its fetch list, without the retry run's items")
-        .isNotEmpty()
-        .doesNotContainAnyElementsOf(retryItems);
-    assertThat(findProviderJobInfos(providerId, testStart))
-        .as("... each run has its own job info, and the canceled retry run isn't a failure")
-        .hasSize(2)
-        .allSatisfy(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS))
-        .extracting(JobInfo::getId)
-        .doesNotHaveDuplicates();
+      final var fetched = WorkerVerticleITProviderGated.FETCHED;
+      assertThat(fetched)
+          .as("... the retry run stopped before downloading its queued item")
+          .doesNotContain(queuedRetryItem);
+      assertThat(fetched.subList(4, fetched.size()))
+          .as("... the regular run harvested its fetch list, without the retry run's items")
+          .isNotEmpty()
+          .doesNotContainAnyElementsOf(retryItems);
+      assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
+          .as("... the canceled retry run scheduled no retry, the regular run covers its items")
+          .isFalse();
+      assertThat(findProviderJobInfos(providerId, testStart))
+          .as("... each run has its own job info, and the canceled retry run isn't a failure")
+          .hasSize(2)
+          .allSatisfy(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS))
+          .extracting(JobInfo::getId)
+          .doesNotHaveDuplicates();
+    } finally {
+      WorkerVerticleITProviderGated.DEFER_GATED = false;
+      // don't let it fire during later tests
+      scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
+    }
+  }
+
+  @Test
+  public void testRetryRunEndingWhileARegularRunWaitsSchedulesNoRetry(TestContext context)
+      throws SchedulerException {
+    WorkerVerticleITProviderGated.reset();
+    WorkerVerticleITProviderGated.DEFER_GATED = true;
+    final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
+    final var providerId = usageDataProvider.getId();
+    usageDataProvider
+        .getHarvestingConfig()
+        .getSushiConfig()
+        .setServiceType(WorkerVerticleITProviderGated.SERVICE_TYPE);
+    final var providerJobKey = new JobKey(providerId, TENANT_A);
+    final var regularTriggerKey = RetryRunTestSupport.regularTriggerKey(TENANT_A, providerId);
+    // As many months as a run downloads at the same time: all are downloading at once, so the
+    // retry run never checks again whether to stop
+    final var retryItems =
+        Stream.iterate(YearMonth.of(2017, 1), month -> month.plusMonths(1))
+            .limit(4)
+            .map(
+                month ->
+                    new FetchItem(
+                        "JR1", month.atDay(1).toString(), month.atEndOfMonth().toString()))
+            .toList();
+    final var scheduler = StdSchedulerFactory.getDefaultScheduler();
+
+    try {
+      // A retry run whose downloads are held until the gate is opened, then deferred
+      RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, retryItems);
+      waitUntil(context, () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
+
+      given()
+          .headers(OKAPI_HEADERS)
+          .get(okapiUrl + HARVESTER_START_PATH + "/" + providerId)
+          .then()
+          .statusCode(200);
+
+      assertThat(scheduler.getTriggerState(regularTriggerKey))
+          .as("... Quartz holds the regular run back while the retry run is in progress")
+          .isEqualTo(TriggerState.BLOCKED);
+    } finally {
+      WorkerVerticleITProviderGated.GATE.complete(null);
+    }
+
+    try {
+      // The retry run, which ends normally with deferred items, then the regular run
+      waitUntil(context, 100, 30000, () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
+
+      final var fetched = WorkerVerticleITProviderGated.FETCHED;
+      assertThat(fetched.subList(4, fetched.size()))
+          .as("... the regular run harvested its fetch list")
+          .isNotEmpty()
+          .doesNotContainAnyElementsOf(retryItems);
+      assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
+          .as("... the retry run scheduled no retry, the regular run covers its items")
+          .isFalse();
+    } finally {
+      WorkerVerticleITProviderGated.DEFER_GATED = false;
+      // don't let it fire during later tests
+      scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
+    }
   }
 
   @Test
@@ -618,6 +692,9 @@ public class HarvestingIT {
   public void testDisablingTheTenantStopsTheRunInProgress(TestContext context)
       throws SchedulerException, InterruptedException {
     WorkerVerticleITProviderGated.reset();
+    // The run's downloads are deferred once the gate opens, so the stopped run has deferred items
+    // and must decide against a retry
+    WorkerVerticleITProviderGated.DEFER_GATED = true;
     final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     final var providerId = usageDataProvider.getId();
     usageDataProvider
@@ -652,19 +729,25 @@ public class HarvestingIT {
       WorkerVerticleITProviderGated.GATE.complete(null);
     }
 
-    waitUntil(context, 100, 30000, HarvestingIT::isHarvestFinished);
-    final var jobInfos = awaitJobInfoResults(providerId, testStart);
+    try {
+      waitUntil(context, 100, 30000, HarvestingIT::isHarvestFinished);
+      final var jobInfos = awaitJobInfoResults(providerId, testStart);
 
-    assertThat(WorkerVerticleITProviderGated.FETCHED)
-        .as("... the run stopped before downloading its queued item")
-        .containsExactlyInAnyOrderElementsOf(items.subList(0, 4));
-    assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
-        .as("... the stopped run scheduled no retry")
-        .isFalse();
-    assertThat(jobInfos)
-        .as("... the run recorded its result, a stop isn't a failure")
-        .singleElement()
-        .satisfies(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS));
+      assertThat(WorkerVerticleITProviderGated.FETCHED)
+          .as("... the run stopped before downloading its queued item")
+          .containsExactlyInAnyOrderElementsOf(items.subList(0, 4));
+      assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
+          .as("... the stopped run scheduled no retry for its deferred items")
+          .isFalse();
+      assertThat(jobInfos)
+          .as("... the run recorded its result, a stop isn't a failure")
+          .singleElement()
+          .satisfies(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS));
+    } finally {
+      WorkerVerticleITProviderGated.DEFER_GATED = false;
+      // don't let it fire during later tests
+      scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
+    }
   }
 
   /**

@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.Logger;
@@ -162,7 +163,7 @@ class OrchestratorTest {
     orchestrator.startWith(queueItems(FETCH_LIST));
 
     controller.queueCallback.apply(controller.queueItems.get(0));
-    controller.stopRequested = true;
+    controller.stopReason = Optional.of("the tenant was disabled");
     final var dispatched = controller.queueCallback.apply(controller.queueItems.get(1));
 
     assertThat(downloads)
@@ -170,8 +171,36 @@ class OrchestratorTest {
         .containsExactly(FETCH_LIST.getFirst().begin());
     assertThat(dispatched.succeeded()).isTrue();
     assertThat(controller.abortThrowable)
-        .as("... the run was aborted because of the stop")
-        .isInstanceOf(WorkerVerticle.WorkerStoppedException.class);
+        .as("... the run was aborted because of the stop, the message says why and where")
+        .isInstanceOf(WorkerVerticle.WorkerStoppedException.class)
+        .hasMessage(
+            "Stopped before downloading " + FETCH_LIST.get(1) + ": the tenant was disabled");
+  }
+
+  @Test
+  void testFailingStopLookupFailsTheDispatchInsteadOfThrowing() {
+    final var counterReportsClient = new TestCounterReportsClient(FETCH_LIST);
+    final var recordingEndpoint = new RecordingServiceEndpoint();
+    final var downloader =
+        new Downloader(
+            counterReportsClient,
+            usageDataProvider,
+            recordingEndpoint,
+            logCtx,
+            (t, qi) -> Collections.emptyList());
+    final var failure = new IllegalStateException("job store not reachable");
+    controller.stopRequestedFailure = failure;
+
+    // A throw escaping from the dispatch would leave its slot taken, and the run would never end
+    final var dispatch = dispatchFirstItemWith(downloader, counterReportsClient);
+
+    assertThat(dispatch.dispatched().failed())
+        .as("... the failing lookup fails the dispatch instead of throwing")
+        .isTrue();
+    assertThat(dispatch.dispatched().cause()).isSameAs(failure);
+    assertThat(recordingEndpoint.begins).as("... the item was not downloaded").isEmpty();
+    assertThat(controller.isAborted()).as("... the run goes on").isFalse();
+    assertFailureLogged(dispatch.queueItem(), failure);
   }
 
   @Test

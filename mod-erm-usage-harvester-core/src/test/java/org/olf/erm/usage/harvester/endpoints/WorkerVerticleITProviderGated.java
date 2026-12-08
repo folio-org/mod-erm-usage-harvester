@@ -2,17 +2,20 @@ package org.olf.erm.usage.harvester.endpoints;
 
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 
 /**
  * Records every fetch and returns no reports. A fetch starting in {@link #GATED_YEAR} only
  * completes once {@link #GATE} is completed, so a test decides how long a run that fetches it
- * lasts.
+ * lasts. With {@link #DEFER_GATED} set, such a fetch then fails, and the error handling strategy
+ * answers with {@link RetryLater}, so the item ends up deferred.
  */
 public class WorkerVerticleITProviderGated implements ServiceEndpointProvider {
 
@@ -20,9 +23,11 @@ public class WorkerVerticleITProviderGated implements ServiceEndpointProvider {
   public static final String GATED_YEAR = "2017";
   public static final List<FetchItem> FETCHED = new CopyOnWriteArrayList<>();
   public static volatile CompletableFuture<Void> GATE = new CompletableFuture<>();
+  public static volatile boolean DEFER_GATED = false;
 
   public static void reset() {
     FETCHED.clear();
+    DEFER_GATED = false;
     GATE.complete(null);
     GATE = new CompletableFuture<>();
   }
@@ -50,9 +55,23 @@ public class WorkerVerticleITProviderGated implements ServiceEndpointProvider {
           String report, String beginDate, String endDate) {
         FETCHED.add(new FetchItem(report, beginDate, endDate));
         if (beginDate.startsWith(GATED_YEAR + "-")) {
-          return Future.fromCompletionStage(GATE).map(v -> List.of());
+          return Future.fromCompletionStage(GATE)
+              .compose(
+                  v ->
+                      DEFER_GATED
+                          ? Future.failedFuture(new IllegalStateException("Report not ready yet"))
+                          : Future.succeededFuture(List.of()));
         }
         return Future.succeededFuture(List.of());
+      }
+
+      @Override
+      public ErrorHandlingStrategy getErrorHandlingStrategy(UsageDataProvider usageDataProvider) {
+        if (!DEFER_GATED) {
+          return ServiceEndpoint.super.getErrorHandlingStrategy(usageDataProvider);
+        }
+        return (item, retryCount, t) ->
+            new RetryLater(List.of(item), retryCount + 1, Duration.ofMinutes(30), "Not ready");
       }
 
       @Override
