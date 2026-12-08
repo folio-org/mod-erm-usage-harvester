@@ -21,6 +21,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.folio.rest.impl.ErmUsageHarvesterAPI.TABLE_NAME_JOBS;
 import static org.olf.erm.usage.harvester.TestUtil.ENTITLEMENTS_URL_PATTERN;
 import static org.olf.erm.usage.harvester.TestUtil.shutdownSchedulers;
@@ -39,10 +40,10 @@ import io.vertx.core.Vertx;
 import io.vertx.core.json.Json;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
-import io.vertx.ext.unit.Async;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -272,17 +273,17 @@ public class HarvestingIT {
   public void after(TestContext context) throws SchedulerException {
     try {
       StdSchedulerFactory.getDefaultScheduler().clear();
-      waitForLeftoverHarvest(context);
+      waitForLeftoverHarvest();
     } finally {
       undeployHarvestWorkers(context);
     }
   }
 
   @Test
-  public void testNumberOfRequestsMadeForTenant(TestContext context) {
+  public void testNumberOfRequestsMadeForTenant() {
     given().headers(OKAPI_HEADERS).get(okapiUrl + HARVESTER_START_PATH).then().statusCode(200);
 
-    waitForHarvestToFinish(context);
+    waitForHarvestToFinish();
 
     serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
     serviceProviderARule.verify(
@@ -307,7 +308,7 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testNumberOfRequestsMadeForProviderWithErrors(TestContext context) {
+  public void testNumberOfRequestsMadeForProviderWithErrors() {
     TENANT_UDP_MAP
         .get(TENANT_A)
         .forEach(udp -> udp.getHarvestingConfig().getSushiConfig().setServiceType("wvitp2"));
@@ -318,7 +319,7 @@ public class HarvestingIT {
         .then()
         .statusCode(200);
 
-    waitForHarvestToFinish(context);
+    waitForHarvestToFinish();
 
     serviceProviderARule.verify(3 + 12, getRequestedFor(urlPathEqualTo("/")));
     serviceProviderARule.verify(
@@ -343,7 +344,7 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testNumberOfRequestsMadeForProviderWithTooManyRequestsError(TestContext context) {
+  public void testNumberOfRequestsMadeForProviderWithTooManyRequestsError() {
     TENANT_UDP_MAP
         .get(TENANT_A)
         .forEach(udp -> udp.getHarvestingConfig().getSushiConfig().setServiceType("wvitp3"));
@@ -354,7 +355,7 @@ public class HarvestingIT {
         .then()
         .statusCode(200);
 
-    waitForHarvestToFinish(context, 30000);
+    waitForHarvestToFinish(30000);
 
     serviceProviderARule.verify(moreThanOrExactly(3 + 12), getRequestedFor(urlPathEqualTo("/")));
     serviceProviderARule.verify(
@@ -369,7 +370,7 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testNumberOfRequestsMadeForProviderConnectionError(TestContext context) {
+  public void testNumberOfRequestsMadeForProviderConnectionError() {
     serviceProviderARule.stubFor(
         get(anyUrl()).willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
 
@@ -379,7 +380,7 @@ public class HarvestingIT {
         .then()
         .statusCode(200);
 
-    waitForHarvestToFinish(context);
+    waitForHarvestToFinish();
 
     serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
     serviceProviderARule.verify(
@@ -399,7 +400,7 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testFetchListEmpty(TestContext context) {
+  public void testFetchListEmpty() {
     UsageDataProvider usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     usageDataProvider.getHarvestingConfig().setHarvestingStart("2018-01");
     usageDataProvider.getHarvestingConfig().setHarvestingEnd("2018-03");
@@ -433,7 +434,7 @@ public class HarvestingIT {
         .then()
         .statusCode(200);
 
-    waitForHarvestToFinish(context);
+    waitForHarvestToFinish();
 
     assertThat(
             LIST_APPENDER.getEvents().stream()
@@ -447,14 +448,14 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testNumberOfRequestsMadeForProvider(TestContext context) {
+  public void testNumberOfRequestsMadeForProvider() {
     given()
         .headers(OKAPI_HEADERS)
         .get(okapiUrl + HARVESTER_START_PATH + "/dcb0eec3-f63c-440b-adcd-acca2ec44f39")
         .then()
         .statusCode(200);
 
-    waitForHarvestToFinish(context);
+    waitForHarvestToFinish();
 
     serviceProviderARule.verify(3, getRequestedFor(urlPathEqualTo("/")));
     serviceProviderARule.verify(
@@ -473,35 +474,34 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testMaxFailedAttemptsDefaultIfNothingIsStored(TestContext context) {
-    harvestExistingMonth(context);
+  public void testMaxFailedAttemptsDefaultIfNothingIsStored() {
+    harvestExistingMonth();
 
     verifyReportsQueriedWithMaxFailedAttempts(5);
   }
 
   @Test
-  public void testMaxFailedAttemptsGlobalSetting(TestContext context) {
+  public void testMaxFailedAttemptsGlobalSetting() {
     saveErrorHandling(new ErrorHandling().withMaxFailedAttempts(7));
 
-    harvestExistingMonth(context);
+    harvestExistingMonth();
 
     verifyReportsQueriedWithMaxFailedAttempts(7);
   }
 
   @Test
-  public void testRepeatedRunsDoNotCreateVertxInstances(TestContext context) {
+  public void testRepeatedRunsDoNotCreateVertxInstances() {
     long vertxInstancesBefore = countVertxInstances();
 
     for (int i = 1; i <= 3; i++) {
-      harvestWithLifecycleProvider(context);
+      harvestWithLifecycleProvider();
     }
 
     assertThat(countVertxInstances()).isEqualTo(vertxInstancesBefore);
   }
 
   @Test
-  public void testRegularRunCancelsTheRetryRunInProgress(TestContext context)
-      throws SchedulerException {
+  public void testRegularRunCancelsTheRetryRunInProgress() throws SchedulerException {
     WorkerVerticleITProviderGated.reset();
     // The run's downloads are deferred once the gate opens, so the stopped run has deferred items
     // and must decide against a retry
@@ -531,7 +531,9 @@ public class HarvestingIT {
     try {
       // A retry run whose downloads are held until the gate is opened
       RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, retryItems);
-      waitUntil(context, () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
+      waitUntil(
+          "the run is downloading 4 items",
+          () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
 
       given()
           .headers(OKAPI_HEADERS)
@@ -553,7 +555,11 @@ public class HarvestingIT {
 
     try {
       // The canceled retry run, then the regular run
-      waitUntil(context, 100, 30000, () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
+      waitUntil(
+          "both runs are over",
+          100,
+          30000,
+          () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
 
       final var fetched = WorkerVerticleITProviderGated.FETCHED;
       assertThat(fetched)
@@ -580,8 +586,7 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testRetryRunEndingWhileARegularRunWaitsSchedulesNoRetry(TestContext context)
-      throws SchedulerException {
+  public void testRetryRunEndingWhileARegularRunWaitsSchedulesNoRetry() throws SchedulerException {
     WorkerVerticleITProviderGated.reset();
     WorkerVerticleITProviderGated.DEFER_GATED = true;
     final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
@@ -607,7 +612,9 @@ public class HarvestingIT {
     try {
       // A retry run whose downloads are held until the gate is opened, then deferred
       RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, retryItems);
-      waitUntil(context, () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
+      waitUntil(
+          "the run is downloading 4 items",
+          () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
 
       given()
           .headers(OKAPI_HEADERS)
@@ -624,7 +631,11 @@ public class HarvestingIT {
 
     try {
       // The retry run, which ends normally with deferred items, then the regular run
-      waitUntil(context, 100, 30000, () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
+      waitUntil(
+          "both runs are over",
+          100,
+          30000,
+          () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
 
       final var fetched = WorkerVerticleITProviderGated.FETCHED;
       assertThat(fetched.subList(4, fetched.size()))
@@ -642,8 +653,7 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testRegularRunSchedulesARetryForDeferredItems(TestContext context)
-      throws SchedulerException {
+  public void testRegularRunSchedulesARetryForDeferredItems() throws SchedulerException {
     WorkerVerticleITProviderRetryLater.reset();
     final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     final var providerId = usageDataProvider.getId();
@@ -664,7 +674,8 @@ public class HarvestingIT {
           .then()
           .statusCode(200);
       waitUntil(
-          context, () -> isHarvestFinished() && !isJobScheduled(new JobKey(providerId, TENANT_A)));
+          "the regular run is over",
+          () -> isHarvestFinished() && !isJobScheduled(new JobKey(providerId, TENANT_A)));
 
       final var deferred =
           WorkerVerticleITProviderRetryLater.FETCHED.stream()
@@ -689,8 +700,7 @@ public class HarvestingIT {
   }
 
   @Test
-  public void testDisablingTheTenantStopsTheRunInProgress(TestContext context)
-      throws SchedulerException, InterruptedException {
+  public void testDisablingTheTenantStopsTheRunInProgress() throws SchedulerException {
     WorkerVerticleITProviderGated.reset();
     // The run's downloads are deferred once the gate opens, so the stopped run has deferred items
     // and must decide against a retry
@@ -717,7 +727,9 @@ public class HarvestingIT {
     try {
       // A run whose downloads are held until the gate is opened
       RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, items);
-      waitUntil(context, () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
+      waitUntil(
+          "the run is downloading 4 items",
+          () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
 
       // What disabling the tenant does with its jobs
       SchedulingUtil.deleteAllJobs(TENANT_A);
@@ -730,7 +742,7 @@ public class HarvestingIT {
     }
 
     try {
-      waitUntil(context, 100, 30000, HarvestingIT::isHarvestFinished);
+      waitUntil("the stopped run is over", 100, 30000, HarvestingIT::isHarvestFinished);
       final var jobInfos = awaitJobInfoResults(providerId, testStart);
 
       assertThat(WorkerVerticleITProviderGated.FETCHED)
@@ -751,21 +763,21 @@ public class HarvestingIT {
   }
 
   /**
-   * Polls on the test thread, not on the event loop that the database client needs.
+   * Polls on Awaitility's thread, not on the event loop that the database client needs.
    *
    * @return the job infos of the provider's runs since {@code sinceMillis}, once all have a result
-   *     or the wait times out
+   * @throws org.awaitility.core.ConditionTimeoutException if they don't all have a result within
+   *     {@link #WAIT_TIMEOUT_MILLIS}
    */
-  private static List<JobInfo> awaitJobInfoResults(String providerId, long sinceMillis)
-      throws InterruptedException {
-    final long deadline = System.currentTimeMillis() + WAIT_TIMEOUT_MILLIS;
-    var jobInfos = findProviderJobInfos(providerId, sinceMillis);
-    while (System.currentTimeMillis() < deadline
-        && (jobInfos.isEmpty() || jobInfos.stream().anyMatch(ji -> ji.getResult() == null))) {
-      Thread.sleep(100);
-      jobInfos = findProviderJobInfos(providerId, sinceMillis);
-    }
-    return jobInfos;
+  private static List<JobInfo> awaitJobInfoResults(String providerId, long sinceMillis) {
+    return await()
+        .atMost(Duration.ofMillis(WAIT_TIMEOUT_MILLIS))
+        .pollInterval(Duration.ofMillis(100))
+        .until(
+            () -> findProviderJobInfos(providerId, sinceMillis),
+            jobInfos ->
+                !jobInfos.isEmpty()
+                    && jobInfos.stream().allMatch(jobInfo -> jobInfo.getResult() != null));
   }
 
   /**
@@ -797,7 +809,7 @@ public class HarvestingIT {
   }
 
   /** Harvests provider A with {@link WorkerVerticleITProviderLifecycle} and waits for the end. */
-  private void harvestWithLifecycleProvider(TestContext context) {
+  private void harvestWithLifecycleProvider() {
     WorkerVerticleITProviderLifecycle.reset();
     var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     var providerId = usageDataProvider.getId();
@@ -813,7 +825,7 @@ public class HarvestingIT {
         .statusCode(200);
 
     waitUntil(
-        context,
+        "the run is over and its endpoint closed",
         () ->
             WorkerVerticleITProviderLifecycle.CLOSED.get() > 0
                 && isHarvestFinished()
@@ -836,7 +848,7 @@ public class HarvestingIT {
   }
 
   /** Harvests one month that already exists, so the worker has nothing to fetch and ends soon. */
-  private void harvestExistingMonth(TestContext context) {
+  private void harvestExistingMonth() {
     String month = "2018-01";
     HarvestingConfig harvestingConfig =
         TENANT_UDP_MAP.get(TENANT_A).getFirst().getHarvestingConfig();
@@ -861,27 +873,27 @@ public class HarvestingIT {
         .statusCode(200);
 
     waitUntil(
-        context,
+        "the existing month was queried and the run is over",
         () ->
             !baseRule.findAll(getRequestedFor(urlPathEqualTo(REPORTS_PATH))).isEmpty()
                 && isHarvestFinished());
   }
 
-  private static void waitForHarvestToFinish(TestContext context) {
-    waitForHarvestToFinish(context, WAIT_TIMEOUT_MILLIS);
+  private static void waitForHarvestToFinish() {
+    waitForHarvestToFinish(WAIT_TIMEOUT_MILLIS);
   }
 
   /**
    * Checks only once a second: /start answers before the worker is deployed, so an earlier check
    * could find no worker yet and treat a harvest that has not started as finished.
    */
-  private static void waitForHarvestToFinish(TestContext context, long timeoutMillis) {
-    waitUntil(context, 1000, timeoutMillis, HarvestingIT::isHarvestFinished);
+  private static void waitForHarvestToFinish(long timeoutMillis) {
+    waitUntil("the harvest is over", 1000, timeoutMillis, HarvestingIT::isHarvestFinished);
   }
 
-  private static void waitForLeftoverHarvest(TestContext context) {
+  private static void waitForLeftoverHarvest() {
     if (!isHarvestFinished()) {
-      waitUntil(context, HarvestingIT::isHarvestFinished);
+      waitUntil("the leftover harvest is over", HarvestingIT::isHarvestFinished);
     }
   }
 
@@ -889,27 +901,23 @@ public class HarvestingIT {
     return VERTX.deploymentIDs().size() <= 1;
   }
 
-  private static void waitUntil(TestContext context, BooleanSupplier condition) {
-    waitUntil(context, 100, WAIT_TIMEOUT_MILLIS, condition);
+  private static void waitUntil(String description, BooleanSupplier condition) {
+    waitUntil(description, 100, WAIT_TIMEOUT_MILLIS, condition);
   }
 
+  /**
+   * Polls on Awaitility's thread, so the condition may block. The first check is after one
+   * interval.
+   *
+   * @param description what is waited for, named in the timeout failure
+   */
   private static void waitUntil(
-      TestContext context, long intervalMillis, long timeoutMillis, BooleanSupplier condition) {
-    Async async = context.async();
-    long timerId =
-        VERTX.setPeriodic(
-            intervalMillis,
-            id -> {
-              if (condition.getAsBoolean()) {
-                VERTX.cancelTimer(id);
-                async.complete();
-              }
-            });
-    try {
-      async.await(timeoutMillis);
-    } finally {
-      VERTX.cancelTimer(timerId);
-    }
+      String description, long intervalMillis, long timeoutMillis, BooleanSupplier condition) {
+    await(description)
+        .pollDelay(Duration.ofMillis(intervalMillis))
+        .pollInterval(Duration.ofMillis(intervalMillis))
+        .atMost(Duration.ofMillis(timeoutMillis))
+        .until(condition::getAsBoolean);
   }
 
   private static void undeployHarvestWorkers(TestContext context) {

@@ -2,6 +2,7 @@ package org.folio.rest.impl;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.folio.rest.impl.ErmUsageHarvesterAPI.TABLE_NAME_JOBS;
 import static org.olf.erm.usage.harvester.TestUtil.shutdownSchedulers;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.PERIODIC_JOB_KEY;
@@ -14,12 +15,12 @@ import io.vertx.core.json.JsonObject;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import io.vertx.ext.web.client.WebClient;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
@@ -252,7 +253,11 @@ public class TenantAPIImplIT {
     scheduler.standby();
     try {
       SchedulingUtil.scheduleProviderJob(scheduler, TENANT, providerId);
-      waitUntil(() -> findJobInfos(providerId).size() == 1);
+      await()
+          .alias("the job info of the waiting run is written")
+          .atMost(Duration.ofMillis(TENANT_INIT_TIMEOUT))
+          .pollInterval(Duration.ofMillis(100))
+          .until(() -> findJobInfos(providerId).size() == 1);
 
       TenantInit.exec(tenantClient, DISABLE_ATTRS, TENANT_INIT_TIMEOUT)
           .toCompletionStage()
@@ -281,14 +286,6 @@ public class TenantAPIImplIT {
         .toCompletableFuture()
         .get(TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS)
         .getResults();
-  }
-
-  private static void waitUntil(Callable<Boolean> condition) throws Exception {
-    final long deadline = System.currentTimeMillis() + TENANT_INIT_TIMEOUT;
-    while (!condition.call()) {
-      assertThat(System.currentTimeMillis()).as("... waiting timed out").isLessThan(deadline);
-      Thread.sleep(100);
-    }
   }
 
   @Test
