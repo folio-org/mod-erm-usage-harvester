@@ -17,7 +17,6 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.folio.rest.jaxrs.model.CounterReport;
@@ -230,8 +229,7 @@ class DownloaderTest {
   void testCollapseAndExpandMultipleReportTypes() {
     List<FetchItem> distinctFetchList = createSampleFetchList().stream().distinct().toList();
     List<FetchItem> collapsed = collapse(distinctFetchList);
-    List<FetchItem> expanded =
-        collapsed.stream().flatMap(fi -> fi.expand().stream()).collect(Collectors.toList());
+    List<FetchItem> expanded = collapsed.stream().flatMap(fi -> fi.expand().stream()).toList();
     assertThat(distinctFetchList).containsExactlyInAnyOrderElementsOf(expanded);
   }
 

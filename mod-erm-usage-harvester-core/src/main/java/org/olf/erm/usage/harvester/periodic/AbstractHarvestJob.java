@@ -2,12 +2,8 @@ package org.olf.erm.usage.harvester.periodic;
 
 import org.olf.erm.usage.harvester.worker.FetchItemBatch;
 import org.quartz.Job;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public abstract class AbstractHarvestJob implements Job {
-
-  private static final Logger LOGGER = LoggerFactory.getLogger(AbstractHarvestJob.class);
 
   static final String DATAKEY_TENANT = "tenantId";
   static final String DATAKEY_JOB_ID = "jobId";
