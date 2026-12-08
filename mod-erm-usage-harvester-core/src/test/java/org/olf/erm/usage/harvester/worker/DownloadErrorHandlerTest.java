@@ -34,8 +34,8 @@ import org.olf.erm.usage.harvester.endpoints.TooManyRequestsException;
 
 /**
  * Tests for the {@link DownloadErrorHandler} implementation. This currently only tests the {@link
- * DownloadErrorHandler.DefaultDownloadErrorHandler} and will be replaced as soon as {@link ServiceEndpoint}
- * implementation specific error handling is in place.
+ * DownloadErrorHandler.DefaultDownloadErrorHandler} and will be replaced as soon as {@link
+ * ServiceEndpoint} implementation specific error handling is in place.
  */
 class DownloadErrorHandlerTest {
 

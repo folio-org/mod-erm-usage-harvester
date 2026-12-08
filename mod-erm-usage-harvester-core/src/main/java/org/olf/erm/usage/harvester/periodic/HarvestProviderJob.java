@@ -118,6 +118,9 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       if (!(e.getCause() instanceof WorkerStoppedException)) {
         throw e;
       }
+
+      // Keep a note that the worker was stopped, so we don't schedule a retry: the tenant was
+      // disabled, or a waiting regular run covers the deferred items
       jobState.markWorkerStopped();
       LOGGER.info(
           "Tenant: {}, Provider: {}, run stopped: {}",
@@ -125,10 +128,11 @@ public class HarvestProviderJob extends AbstractHarvestJob {
           providerId,
           e.getCause().getMessage());
     } finally {
-      // Undeploy first to make sure the scheduler is unblocked
+      // Undeploy in any case, which closes the service endpoint
       undeploy(vertx, deploymentId);
 
-      // Only schedule a retry if there is something to retry and the job is and will not be stopped
+      // Only schedule a retry for deferred items if the run wasn't stopped and no stop condition
+      // holds now
       final var deferredItems = workerVerticle.deferredItems();
       if (!deferredItems.isEmpty() && jobState.canScheduleRetry()) {
         SchedulingUtil.scheduleRetryJob(scheduler, tenantId, providerId, deferredItems);
@@ -179,11 +183,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     }
 
     boolean canScheduleRetry() {
-      return !hasWorkerStopped && !isStopRequested();
-    }
-
-    boolean isStopRequested() {
-      return stopReason().isPresent();
+      return !hasWorkerStopped && stopReason().isEmpty();
     }
 
     /**
