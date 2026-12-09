@@ -76,7 +76,9 @@ public class HarvestProviderJob extends AbstractHarvestJob {
    * Harvests one provider: fetches it, runs a {@link WorkerVerticle} and waits until the run is
    * over. Blocks the calling (Quartz) thread. A retry run starts with the job's retry items instead
    * of the provider's fetch list, a regular run first deletes the provider's waiting retry job.
-   * Items the run defers are scheduled for a retry once it is over, whether it succeeded or failed.
+   * Items the run has deferred are scheduled for a retry once it is over, even if it failed; items
+   * deferred after a failure has aborted the run are dropped. Nothing is scheduled if the run was
+   * stopped.
    */
   private void harvest(
       final Scheduler scheduler,
