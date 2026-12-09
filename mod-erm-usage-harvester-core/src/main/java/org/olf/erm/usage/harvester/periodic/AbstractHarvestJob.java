@@ -49,8 +49,17 @@ public abstract class AbstractHarvestJob implements Job {
   }
 
   /**
+   * @return {@code true} if this is a regular run, i.e. its trigger does not carry retry items
+   */
+  boolean isRegularRun() {
+    return !isRetryRun();
+  }
+
+  /**
    * @return the items to retry with their retry count, or empty items (start with the provider's
    *     fetch list) if the job carries none
+   * @throws IllegalArgumentException if the retry items can't be decoded (see {@link
+   *     RetryItemsCodec#decode})
    */
   FetchItemBatch getInitialItems() {
     if (retryItems == null) {

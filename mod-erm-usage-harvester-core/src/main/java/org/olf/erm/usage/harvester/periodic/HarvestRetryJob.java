@@ -41,7 +41,8 @@ public class HarvestRetryJob extends AbstractHarvestJob {
     final var initialItems = getInitialItems();
 
     if (!scheduler.checkExists(SchedulingUtil.retryJobKey(tenantId, providerId))) {
-      // deleted while this job ran, because the tenant was disabled
+      // deleted while this job ran: the tenant was disabled, or a regular run of the provider has
+      // started, which covers the items
       LOGGER.info(
           "Tenant: {}, Provider: {}, retry job was deleted, {} item(s) dropped",
           tenantId,
@@ -59,7 +60,11 @@ public class HarvestRetryJob extends AbstractHarvestJob {
           initialItems.items().size());
     } catch (ObjectAlreadyExistsException e) {
       // a run has started meanwhile
-      logDropped(tenantId, providerId, initialItems.items().size());
+      LOGGER.info(
+          "Tenant: {}, Provider: {}, provider is busy, dropping {} retry item(s)",
+          tenantId,
+          providerId,
+          initialItems.items().size());
     } catch (SchedulerException e) {
       LOGGER.error(
           "Tenant: {}, Provider: {}, failed to schedule retry run, {} item(s) dropped",
@@ -68,13 +73,5 @@ public class HarvestRetryJob extends AbstractHarvestJob {
           initialItems.items().size(),
           e);
     }
-  }
-
-  private static void logDropped(final String tenantId, final String providerId, final int count) {
-    LOGGER.info(
-        "Tenant: {}, Provider: {}, provider is busy, dropping {} retry item(s)",
-        tenantId,
-        providerId,
-        count);
   }
 }

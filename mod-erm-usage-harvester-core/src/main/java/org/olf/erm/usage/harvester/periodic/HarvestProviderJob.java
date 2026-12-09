@@ -31,8 +31,10 @@ import org.slf4j.LoggerFactory;
  * Harvests one provider. A regular run starts with the provider's fetch list, a retry run with the
  * items its trigger carries. The job never runs twice at the same time: a regular run requested
  * during a retry run is a second trigger of the same job, which Quartz blocks until the retry run
- * is over. The retry run notices the waiting trigger and stops before its next download. Any run
- * stops the same way once its job is deleted because the tenant was disabled.
+ * is over. The retry run notices the waiting trigger and stops before its next download. A regular
+ * run deletes the provider's waiting retry job when it starts, since its fetch list covers the
+ * retry job's items. Any run stops before its next download once its job is deleted because the
+ * tenant was disabled.
  */
 @DisallowConcurrentExecution
 public class HarvestProviderJob extends AbstractHarvestJob {
@@ -73,8 +75,8 @@ public class HarvestProviderJob extends AbstractHarvestJob {
   /**
    * Harvests one provider: fetches it, runs a {@link WorkerVerticle} and waits until the run is
    * over. Blocks the calling (Quartz) thread. A retry run starts with the job's retry items instead
-   * of the provider's fetch list. Items the run defers are scheduled for a retry once it is over,
-   * whether it succeeded or failed.
+   * of the provider's fetch list, a regular run first deletes the provider's waiting retry job.
+   * Items the run defers are scheduled for a retry once it is over, whether it succeeded or failed.
    */
   private void harvest(
       final Scheduler scheduler,
@@ -83,6 +85,11 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       final String tenantId,
       final String providerId)
       throws InterruptedException, ExecutionException {
+    // A regular run covers the items of a waiting retry job, so delete it
+    if (isRegularRun()) {
+      SchedulingUtil.deleteRetryJob(scheduler, tenantId, providerId);
+    }
+
     final var webClient = WebClientProvider.get(vertx);
     final var counterReportsClient = new ExtCounterReportsClientImpl(okapiUrl, tenantId, webClient);
     final var usageDataProvidersClient =
@@ -132,7 +139,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       undeploy(vertx, deploymentId);
 
       // Only schedule a retry for deferred items if the run wasn't stopped and no stop condition
-      // holds now
+      // holds now. A retry job scheduled anyway while a regular run waits is deleted by that run.
       final var deferredItems = workerVerticle.deferredItems();
       if (!deferredItems.isEmpty() && jobState.canScheduleRetry()) {
         SchedulingUtil.scheduleRetryJob(scheduler, tenantId, providerId, deferredItems);
@@ -182,6 +189,10 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       this.hasWorkerStopped = true;
     }
 
+    /**
+     * @return {@code false} if the tenant was disabled, or the run was stopped or a regular run is
+     *     waiting. The latter two only save storing a retry job the regular run deletes right away.
+     */
     boolean canScheduleRetry() {
       return !hasWorkerStopped && stopReason().isEmpty();
     }

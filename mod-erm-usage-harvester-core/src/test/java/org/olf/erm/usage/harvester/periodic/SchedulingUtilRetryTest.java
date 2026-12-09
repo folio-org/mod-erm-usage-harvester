@@ -1,6 +1,7 @@
 package org.olf.erm.usage.harvester.periodic;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_JOB_ID;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_RETRY_COUNT;
@@ -197,7 +198,7 @@ class SchedulingUtilRetryTest {
   }
 
   @Test
-  void testRegularRunDeletesTheWaitingRetryJob() throws SchedulerException {
+  void testScheduledRegularRunKeepsTheWaitingRetryJob() throws SchedulerException {
     SchedulingUtil.scheduleRetryJob(
         scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
 
@@ -205,8 +206,21 @@ class SchedulingUtilRetryTest {
 
     assertThat(scheduler.checkExists(PROVIDER_JOB_KEY)).isTrue();
     assertThat(scheduler.checkExists(RETRY_JOB_KEY))
-        .as("... the regular run's fetch list covers the items of the retry job")
-        .isFalse();
+        .as("... the regular run deletes it when it starts")
+        .isTrue();
+  }
+
+  @Test
+  void testDeleteRetryJob() throws SchedulerException {
+    SchedulingUtil.scheduleRetryJob(
+        scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
+
+    SchedulingUtil.deleteRetryJob(scheduler, TENANT, PROVIDER);
+
+    assertThat(scheduler.checkExists(RETRY_JOB_KEY)).isFalse();
+    assertThatCode(() -> SchedulingUtil.deleteRetryJob(scheduler, TENANT, PROVIDER))
+        .as("... and nothing happens without one")
+        .doesNotThrowAnyException();
   }
 
   @Test

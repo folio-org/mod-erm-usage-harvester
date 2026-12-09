@@ -110,25 +110,15 @@ public class SchedulingUtil {
    *       store blocks it while the retry run is in progress, and it fires right after it. The
    *       retry run sees the waiting trigger and stops before its next download (see {@link
    *       HarvestProviderJob}).
-   *   <li>A waiting retry job is deleted: the regular run's fetch list covers its items.
    * </ul>
+   *
+   * <p>A waiting retry job is kept: the regular run deletes it when it starts (see {@link
+   * #deleteRetryJob}). Until then, it can only fire into a busy provider and drops its items.
    *
    * @throws SchedulerException if a regular run for this provider is already scheduled, running or
    *     waiting to start, or the job can't be stored
    */
   public static void scheduleProviderJob(Scheduler scheduler, String tenantId, String providerId)
-      throws SchedulerException {
-    storeRegularRun(scheduler, tenantId, providerId);
-    if (scheduler.deleteJob(retryJobKey(tenantId, providerId))) {
-      LOGGER.info(
-          "Tenant: {}, Provider: {}, deleted the waiting retry job, the regular run covers its"
-              + " items",
-          tenantId,
-          providerId);
-    }
-  }
-
-  private static void storeRegularRun(Scheduler scheduler, String tenantId, String providerId)
       throws SchedulerException {
     final var jobKey = new JobKey(providerId, tenantId);
     final var trigger =
@@ -250,6 +240,31 @@ public class SchedulingUtil {
   static Instant retryAt(Instant dueAt, Instant now) {
     final var earliest = now.plus(MIN_RETRY_DELAY);
     return dueAt.isAfter(earliest) ? dueAt : earliest;
+  }
+
+  /**
+   * Deletes the provider's waiting retry job, because a regular run is starting: its fetch list
+   * covers the retry job's items. A retry run of this provider stores its retry job before its run
+   * is over, and Quartz starts the regular run only after that ({@link
+   * DisallowConcurrentExecution}), so no retry job stored before the regular run is left behind.
+   * Never throws, errors are logged.
+   */
+  static void deleteRetryJob(Scheduler scheduler, String tenantId, String providerId) {
+    try {
+      if (scheduler.deleteJob(retryJobKey(tenantId, providerId))) {
+        LOGGER.info(
+            "Tenant: {}, Provider: {}, deleted the waiting retry job, the regular run covers its"
+                + " items",
+            tenantId,
+            providerId);
+      }
+    } catch (SchedulerException e) {
+      LOGGER.warn(
+          "Tenant: {}, Provider: {}, can't delete the waiting retry job: {}",
+          tenantId,
+          providerId,
+          e.getMessage());
+    }
   }
 
   /**
