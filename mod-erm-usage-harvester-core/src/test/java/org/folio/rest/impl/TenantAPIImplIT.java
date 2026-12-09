@@ -252,7 +252,7 @@ public class TenantAPIImplIT {
     // Nothing fires while the scheduler is in standby, so the run stays pending
     scheduler.standby();
     try {
-      SchedulingUtil.scheduleProviderJob(scheduler, TENANT, providerId);
+      SchedulingUtil.scheduleRetryRun(scheduler, TENANT, providerId);
       await()
           .alias("the job info of the waiting run is written")
           .atMost(Duration.ofMillis(TENANT_INIT_TIMEOUT))

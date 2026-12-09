@@ -131,11 +131,6 @@ public class HarvestProviderJob extends AbstractHarvestJob {
       // Keep a note that the worker was stopped, so we don't schedule a retry: the tenant was
       // disabled, or a waiting regular run covers the deferred items
       jobState.markWorkerStopped();
-      LOGGER.info(
-          "Tenant: {}, Provider: {}, run stopped: {}",
-          tenantId,
-          providerId,
-          e.getCause().getMessage());
     } finally {
       // Undeploy in any case, which closes the service endpoint
       undeploy(vertx, deploymentId);

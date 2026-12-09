@@ -84,7 +84,6 @@ final class Orchestrator {
 
   private Future<Void> abortRun(final QueueItem queueItem, final String reason) {
     final var message = "Stopped before downloading " + queueItem.item() + ": " + reason;
-    LOGGER.info(logCtx.createMsg("{}, aborting the run", message));
     controller.abort(new WorkerStoppedException(message));
     return Future.succeededFuture();
   }

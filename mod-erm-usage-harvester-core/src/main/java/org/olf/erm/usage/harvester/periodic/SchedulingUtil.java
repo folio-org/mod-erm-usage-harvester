@@ -54,12 +54,10 @@ public class SchedulingUtil {
 
   public static final String PERIODIC_JOB_KEY = "periodic";
 
-  private static JobDetail createJobDetail(
-      Class<? extends Job> jobClass, JobKey jobKey, String providerId) {
+  private static JobDetail createJobDetail(Class<? extends Job> jobClass, JobKey jobKey) {
     return JobBuilder.newJob(jobClass)
         .withIdentity(jobKey)
         .usingJobData(DATAKEY_TENANT, jobKey.getGroup())
-        .usingJobData(DATAKEY_PROVIDER_ID, providerId)
         .usingJobData(DATAKEY_TIMESTAMP, Instant.now().toEpochMilli())
         .usingJobData(DATAKEY_JOB_ID, UUID.randomUUID().toString())
         .build();
@@ -118,7 +116,7 @@ public class SchedulingUtil {
    * @throws SchedulerException if a regular run for this provider is already scheduled, running or
    *     waiting to start, or the job can't be stored
    */
-  public static void scheduleProviderJob(Scheduler scheduler, String tenantId, String providerId)
+  public static void scheduleRetryRun(Scheduler scheduler, String tenantId, String providerId)
       throws SchedulerException {
     final var jobKey = new JobKey(providerId, tenantId);
     final var trigger =
@@ -156,7 +154,7 @@ public class SchedulingUtil {
    * @throws SchedulerException if a job for this provider is already scheduled or running, or the
    *     job can't be stored
    */
-  static void scheduleProviderJob(
+  static void scheduleRetryRun(
       Scheduler scheduler, String tenantId, String providerId, FetchItemBatch initialItems)
       throws SchedulerException {
     final var jobKey = new JobKey(providerId, tenantId);
@@ -297,7 +295,7 @@ public class SchedulingUtil {
           "Harvesting for tenant '" + tenantId + "' is already in progress");
     } else {
       JobKey jobKey = new JobKey(TENANT_JOB_KEY, tenantId);
-      JobDetail jobDetail = createJobDetail(HarvestTenantJob.class, jobKey, null);
+      JobDetail jobDetail = createJobDetail(HarvestTenantJob.class, jobKey);
       scheduler.scheduleJob(jobDetail, TriggerBuilder.newTrigger().startNow().build());
     }
   }
@@ -348,7 +346,7 @@ public class SchedulingUtil {
       return;
     }
     JobKey jobKey = new JobKey(PERIODIC_JOB_KEY, tenantId);
-    JobDetail jobDetail = createJobDetail(HarvestTenantPeriodicJob.class, jobKey, null);
+    JobDetail jobDetail = createJobDetail(HarvestTenantPeriodicJob.class, jobKey);
 
     Trigger trigger = createTrigger(tenantId, config);
     if (trigger != null) {

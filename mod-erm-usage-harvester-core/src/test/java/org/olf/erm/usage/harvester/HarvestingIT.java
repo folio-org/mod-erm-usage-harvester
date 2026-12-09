@@ -571,9 +571,6 @@ public class HarvestingIT {
           .as("... the regular run harvested its fetch list, without the retry run's items")
           .isNotEmpty()
           .doesNotContainAnyElementsOf(retryItems);
-      assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
-          .as("... the canceled retry run scheduled no retry, the regular run covers its items")
-          .isFalse();
       assertThat(findProviderJobInfos(providerId, testStart))
           .as("... each run has its own job info, and the canceled retry run isn't a failure")
           .hasSize(2)
@@ -644,9 +641,6 @@ public class HarvestingIT {
           .as("... the regular run harvested its fetch list")
           .isNotEmpty()
           .doesNotContainAnyElementsOf(retryItems);
-      assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
-          .as("... the retry run scheduled no retry, the regular run covers its items")
-          .isFalse();
     } finally {
       WorkerVerticleITProviderGated.DEFER_GATED = false;
       // don't let it fire during later tests

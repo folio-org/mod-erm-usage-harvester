@@ -37,7 +37,7 @@ public class HarvestTenantJob extends AbstractHarvestJob {
                         .map(
                             udp -> {
                               try {
-                                SchedulingUtil.scheduleProviderJob(
+                                SchedulingUtil.scheduleRetryRun(
                                     context.getScheduler(), getTenantId(), udp.getId());
                               } catch (SchedulerException e) {
                                 return udp.getId();

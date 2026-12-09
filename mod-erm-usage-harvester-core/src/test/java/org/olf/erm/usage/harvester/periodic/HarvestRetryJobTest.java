@@ -92,7 +92,7 @@ class HarvestRetryJobTest {
 
   @Test
   void testDropsItemsWhileARegularRunIsInProgress() throws SchedulerException {
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
 
     createJob().startRetryRun(scheduler);
 
@@ -108,7 +108,7 @@ class HarvestRetryJobTest {
   @Test
   void testDropsItemsWhileAnotherRetryRunIsInProgress() throws SchedulerException {
     final var otherItems = List.of(new FetchItem("DR", "2025-02-01", "2025-02-28"));
-    SchedulingUtil.scheduleProviderJob(
+    SchedulingUtil.scheduleRetryRun(
         scheduler, TENANT, PROVIDER, new FetchItemBatch(otherItems, 1, null));
 
     createJob().startRetryRun(scheduler);

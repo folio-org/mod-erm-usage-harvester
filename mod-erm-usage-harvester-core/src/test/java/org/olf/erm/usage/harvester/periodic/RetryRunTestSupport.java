@@ -16,13 +16,12 @@ public final class RetryRunTestSupport {
   /**
    * Schedules a retry run of the provider, as a fired {@link HarvestRetryJob} does.
    *
-   * @see SchedulingUtil#scheduleProviderJob(Scheduler, String, String, FetchItemBatch)
+   * @see SchedulingUtil#scheduleRetryRun(Scheduler, String, String, FetchItemBatch)
    */
   public static void scheduleRetryRun(
       Scheduler scheduler, String tenantId, String providerId, List<FetchItem> items)
       throws SchedulerException {
-    SchedulingUtil.scheduleProviderJob(
-        scheduler, tenantId, providerId, FetchItemBatch.of(items, 1));
+    SchedulingUtil.scheduleRetryRun(scheduler, tenantId, providerId, FetchItemBatch.of(items, 1));
   }
 
   /**

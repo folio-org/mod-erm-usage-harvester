@@ -52,7 +52,7 @@ public class HarvestRetryJob extends AbstractHarvestJob {
     }
 
     try {
-      SchedulingUtil.scheduleProviderJob(scheduler, tenantId, providerId, initialItems);
+      SchedulingUtil.scheduleRetryRun(scheduler, tenantId, providerId, initialItems);
       LOGGER.info(
           "Tenant: {}, Provider: {}, retry run with {} item(s) scheduled",
           tenantId,

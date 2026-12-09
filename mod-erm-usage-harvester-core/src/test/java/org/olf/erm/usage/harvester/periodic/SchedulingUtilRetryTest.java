@@ -56,7 +56,7 @@ class SchedulingUtilRetryTest {
   }
 
   private void scheduleRetryRun() throws SchedulerException {
-    SchedulingUtil.scheduleProviderJob(
+    SchedulingUtil.scheduleRetryRun(
         scheduler, TENANT, PROVIDER, new FetchItemBatch(List.of(ITEM_1), 1, null));
   }
 
@@ -122,7 +122,7 @@ class SchedulingUtilRetryTest {
 
   @Test
   void testRegularRunKeepsItsDataInTheTrigger() throws SchedulerException {
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
 
     final var jobDetail = scheduler.getJobDetail(PROVIDER_JOB_KEY);
     assertThat(jobDetail.isConcurrentExectionDisallowed())
@@ -151,9 +151,9 @@ class SchedulingUtilRetryTest {
 
   @Test
   void testRegularRunIsRejectedWhileARegularRunIsInProgress() throws SchedulerException {
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
 
-    assertThatThrownBy(() -> SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER))
+    assertThatThrownBy(() -> SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER))
         .isInstanceOf(SchedulerException.class);
     assertThat(scheduler.getTriggersOfJob(PROVIDER_JOB_KEY)).hasSize(1);
   }
@@ -166,7 +166,7 @@ class SchedulingUtilRetryTest {
             .getJobDataMap()
             .getString(DATAKEY_JOB_ID);
 
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
 
     assertThat(scheduler.getTriggersOfJob(PROVIDER_JOB_KEY))
         .as("... the regular run is a second trigger of the retry run's job")
@@ -191,9 +191,9 @@ class SchedulingUtilRetryTest {
   @Test
   void testRegularRunIsRejectedWhileOneIsWaiting() throws SchedulerException {
     scheduleRetryRun();
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
 
-    assertThatThrownBy(() -> SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER))
+    assertThatThrownBy(() -> SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER))
         .isInstanceOf(SchedulerException.class);
   }
 
@@ -202,7 +202,7 @@ class SchedulingUtilRetryTest {
     SchedulingUtil.scheduleRetryJob(
         scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
 
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
 
     assertThat(scheduler.checkExists(PROVIDER_JOB_KEY)).isTrue();
     assertThat(scheduler.checkExists(RETRY_JOB_KEY))
@@ -225,11 +225,11 @@ class SchedulingUtilRetryTest {
 
   @Test
   void testRejectedRegularRunKeepsTheWaitingRetryJob() throws SchedulerException {
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
     SchedulingUtil.scheduleRetryJob(
         scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
 
-    assertThatThrownBy(() -> SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER))
+    assertThatThrownBy(() -> SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER))
         .isInstanceOf(SchedulerException.class);
     assertThat(scheduler.checkExists(RETRY_JOB_KEY)).isTrue();
   }
@@ -238,7 +238,7 @@ class SchedulingUtilRetryTest {
   void testTenantHarvestIsNotBlockedByRetries() throws SchedulerException {
     SchedulingUtil.scheduleRetryJob(
         scheduler, TENANT, PROVIDER, deferred(Instant.now().plusSeconds(3600), ITEM_1));
-    SchedulingUtil.scheduleProviderJob(
+    SchedulingUtil.scheduleRetryRun(
         scheduler, TENANT, "other-provider", new FetchItemBatch(List.of(ITEM_1), 1, null));
 
     SchedulingUtil.scheduleTenantJob(scheduler, TENANT);
@@ -249,7 +249,7 @@ class SchedulingUtilRetryTest {
   @Test
   void testTenantHarvestIsBlockedByAWaitingRegularRun() throws SchedulerException {
     scheduleRetryRun();
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
 
     assertThatThrownBy(() -> SchedulingUtil.scheduleTenantJob(scheduler, TENANT))
         .isInstanceOf(SchedulerException.class);
@@ -269,7 +269,7 @@ class SchedulingUtilRetryTest {
     final var retryRunTriggerKey =
         TestSchedulers.retryRunTrigger(scheduler, PROVIDER_JOB_KEY).getKey();
     TestSchedulers.markFired(scheduler, retryRunTriggerKey);
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
     final var regularRunJobId =
         scheduler.getTrigger(REGULAR_TRIGGER_KEY).getJobDataMap().getString(DATAKEY_JOB_ID);
 
@@ -291,8 +291,8 @@ class SchedulingUtilRetryTest {
   @Test
   void testDeleteAllJobsRemovesProviderRunsThatHaveNotStarted() throws SchedulerException {
     SchedulingUtil.scheduleTenantJob(scheduler, TENANT);
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
-    SchedulingUtil.scheduleProviderJob(
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(
         scheduler, TENANT, "other-provider", new FetchItemBatch(List.of(ITEM_1), 1, null));
 
     assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT)).hasSize(2);
@@ -306,7 +306,7 @@ class SchedulingUtilRetryTest {
 
   @Test
   void testDeleteAllJobsDeletesAProviderJobInProgress() throws SchedulerException {
-    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
     TestSchedulers.markFired(scheduler, REGULAR_TRIGGER_KEY);
 
     assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT))
