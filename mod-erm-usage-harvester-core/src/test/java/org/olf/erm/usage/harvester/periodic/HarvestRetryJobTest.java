@@ -92,7 +92,7 @@ class HarvestRetryJobTest {
 
   @Test
   void testDropsItemsWhileARegularRunIsInProgress() throws SchedulerException {
-    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER);
+    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
 
     createJob().startRetryRun(scheduler);
 

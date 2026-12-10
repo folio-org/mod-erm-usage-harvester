@@ -30,7 +30,7 @@ public class SchedulerTest {
         new PeriodicConfig().withPeriodicInterval(WEEKLY).withStartAt(Date.from(Instant.now())),
         TENANT);
     SchedulingUtil.scheduleTenantJob(scheduler, TENANT);
-    SchedulingUtil.scheduleRetryRun(scheduler, TENANT, PROVIDER_ID);
+    SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER_ID);
 
     assertThat(scheduler.getJobKeys(groupEquals(TENANT))).hasSize(3);
     assertThat(scheduler.getTriggerKeys(anyGroup())).hasSize(3);

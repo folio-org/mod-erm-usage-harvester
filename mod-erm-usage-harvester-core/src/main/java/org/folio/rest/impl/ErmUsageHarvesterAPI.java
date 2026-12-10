@@ -103,7 +103,7 @@ public class ErmUsageHarvesterAPI implements ErmUsageHarvester {
       Context vertxContext) {
     try {
       Scheduler scheduler = StdSchedulerFactory.getDefaultScheduler();
-      SchedulingUtil.scheduleRetryRun(scheduler, okapiHeaders.get(TENANT), id);
+      SchedulingUtil.scheduleProviderJob(scheduler, okapiHeaders.get(TENANT), id);
       asyncResultHandler.handle(
           succeededFuture(
               GetErmUsageHarvesterStartByIdResponse.respond200WithApplicationJson(

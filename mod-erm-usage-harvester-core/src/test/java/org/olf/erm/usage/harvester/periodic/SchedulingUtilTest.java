@@ -8,7 +8,6 @@ import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_TE
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.PERIODIC_JOB_KEY;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.TENANT_JOB_KEY;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.createOrUpdateJob;
-import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.scheduleRetryRun;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.scheduleTenantJob;
 
 import java.time.Instant;
@@ -230,7 +229,7 @@ public class SchedulingUtilTest {
   public void testScheduleProviderJob() throws SchedulerException {
     assertThatCode(
             () -> {
-              scheduleRetryRun(defaultScheduler, TENANT, PROVIDER_ID);
+              SchedulingUtil.scheduleProviderJob(defaultScheduler, TENANT, PROVIDER_ID);
               JobDataMap jobDataMap =
                   defaultScheduler.getJobDetail(new JobKey(PROVIDER_ID, TENANT)).getJobDataMap();
               assertThat(jobDataMap.getString(DATAKEY_TENANT)).isEqualTo(TENANT);
@@ -238,7 +237,7 @@ public class SchedulingUtilTest {
             })
         .doesNotThrowAnyException();
     assertThat(defaultScheduler.checkExists(new JobKey(PROVIDER_ID, TENANT))).isTrue();
-    assertThatCode(() -> scheduleRetryRun(defaultScheduler, TENANT, PROVIDER_ID))
+    assertThatCode(() -> SchedulingUtil.scheduleProviderJob(defaultScheduler, TENANT, PROVIDER_ID))
         .hasMessageContaining("already scheduled/running")
         .hasMessageContaining(PROVIDER_ID);
   }
@@ -278,7 +277,7 @@ public class SchedulingUtilTest {
 
   @Test
   public void testScheduleTenantJobFailsWithProviderJobPresent() throws SchedulerException {
-    assertThatCode(() -> scheduleRetryRun(defaultScheduler, TENANT, PROVIDER_ID))
+    assertThatCode(() -> SchedulingUtil.scheduleProviderJob(defaultScheduler, TENANT, PROVIDER_ID))
         .doesNotThrowAnyException();
     assertThat(defaultScheduler.checkExists(new JobKey(PROVIDER_ID, TENANT))).isTrue();
     assertThatCode(() -> scheduleTenantJob(defaultScheduler, TENANT))

@@ -116,7 +116,7 @@ public class SchedulingUtil {
    * @throws SchedulerException if a regular run for this provider is already scheduled, running or
    *     waiting to start, or the job can't be stored
    */
-  public static void scheduleRetryRun(Scheduler scheduler, String tenantId, String providerId)
+  public static void scheduleProviderJob(Scheduler scheduler, String tenantId, String providerId)
       throws SchedulerException {
     final var jobKey = new JobKey(providerId, tenantId);
     final var trigger =
