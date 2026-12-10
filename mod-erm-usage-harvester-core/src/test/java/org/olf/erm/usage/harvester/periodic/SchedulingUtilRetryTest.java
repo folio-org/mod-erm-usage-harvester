@@ -289,19 +289,23 @@ class SchedulingUtilRetryTest {
   }
 
   @Test
-  void testDeleteAllJobsRemovesProviderRunsThatHaveNotStarted() throws SchedulerException {
+  void testDeleteAllJobsRemovesTenantAndProviderRunsThatHaveNotStarted() throws SchedulerException {
+    final var tenantJobKey = new JobKey(SchedulingUtil.TENANT_JOB_KEY, TENANT);
     SchedulingUtil.scheduleTenantJob(scheduler, TENANT);
+    final var tenantJobId =
+        scheduler.getJobDetail(tenantJobKey).getJobDataMap().getString(DATAKEY_JOB_ID);
     SchedulingUtil.scheduleProviderJob(scheduler, TENANT, PROVIDER);
     SchedulingUtil.scheduleRetryRun(
         scheduler, TENANT, "other-provider", new FetchItemBatch(List.of(ITEM_1), 1, null));
 
-    assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT)).hasSize(2);
+    assertThat(SchedulingUtil.deleteAllJobs(scheduler, TENANT))
+        .hasSize(3)
+        .as("... the tenant job has its job ID in its job detail")
+        .contains(tenantJobId);
 
     assertThat(scheduler.checkExists(PROVIDER_JOB_KEY)).isFalse();
     assertThat(scheduler.checkExists(new JobKey("other-provider", TENANT))).isFalse();
-    assertThat(scheduler.checkExists(new JobKey(SchedulingUtil.TENANT_JOB_KEY, TENANT)))
-        .as("... only provider runs are removed")
-        .isTrue();
+    assertThat(scheduler.checkExists(tenantJobKey)).isFalse();
   }
 
   @Test

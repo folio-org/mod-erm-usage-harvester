@@ -385,15 +385,16 @@ public class SchedulingUtil {
   }
 
   /**
-   * Deletes the tenant's periodic job, its retry jobs and its provider jobs, e.g. when the tenant
-   * is disabled. A provider job is deleted with all its runs: pending ones (triggers that haven't
-   * fired yet, for example a regular run waiting for a retry run) and the one in progress. A run in
-   * progress sees that its job is gone: it stops before its next download and schedules no retry
-   * (see {@link HarvestProviderJob}). Never throws, errors are logged.
+   * Deletes the tenant's periodic job, its tenant job, its retry jobs and its provider jobs, e.g.
+   * when the tenant is disabled. A provider job is deleted with all its runs: pending ones
+   * (triggers that haven't fired yet, for example a regular run waiting for a retry run) and the
+   * one in progress. A provider run in progress sees that its job is gone: it stops before its next
+   * download and schedules no retry (see {@link HarvestProviderJob}). A tenant run in progress
+   * isn't stopped and may still schedule provider jobs. Never throws, errors are logged.
    *
-   * @return the job IDs of the pending provider runs that were removed: their job infos were
-   *     written when they were scheduled, and stay behind unless the caller deletes them. The job
-   *     info of a run in progress is kept, the run records its result when it ends.
+   * @return the job IDs of the pending tenant and provider runs that were removed: their job infos
+   *     were written when they were scheduled, and stay behind unless the caller deletes them. The
+   *     job info of a run in progress is kept, the run records its result when it ends.
    */
   public static List<String> deleteAllJobs(String tenantId) {
     try {
@@ -413,29 +414,67 @@ public class SchedulingUtil {
     try {
       final List<JobKey> jobKeys = new ArrayList<>();
       for (JobKey jobKey : scheduler.getJobKeys(jobGroupEquals(tenantId))) {
-        if (jobKey.getName().startsWith(RETRY_KEY_PREFIX)) {
-          jobKeys.add(jobKey);
-        } else if (isProviderJob(scheduler.getJobDetail(jobKey))) {
-          pendingTriggers(scheduler, jobKey).stream()
-              .map(trigger -> trigger.getJobDataMap().getString(DATAKEY_JOB_ID))
-              .filter(Objects::nonNull)
-              .forEach(removedJobIds::add);
-          jobKeys.add(jobKey);
+        final var jobType = determineJobType(scheduler, jobKey);
+        switch (jobType) {
+          case RETRY_JOB -> jobKeys.add(jobKey);
+          case TENANT_JOB, PROVIDER_JOB -> {
+            final var jobDetail = scheduler.getJobDetail(jobKey);
+            pendingTriggers(scheduler, jobKey).stream()
+                .map(trigger -> runJobId(jobDetail, trigger))
+                .filter(Objects::nonNull)
+                .forEach(removedJobIds::add);
+            jobKeys.add(jobKey);
+          }
         }
       }
       if (!jobKeys.isEmpty()) {
         scheduler.deleteJobs(jobKeys);
       }
       LOGGER.info(
-          "Tenant: {}, deleted {} retry and provider job(s), {} of their runs had not started",
+          "Tenant: {}, deleted {} tenant, retry and provider job(s), {} of their runs had not"
+              + " started",
           tenantId,
           jobKeys.size(),
           removedJobIds.size());
     } catch (SchedulerException e) {
       LOGGER.error(
-          "Tenant: {}, error deleting retry and provider jobs: {}", tenantId, e.getMessage());
+          "Tenant: {}, error deleting tenant, retry and provider jobs: {}",
+          tenantId,
+          e.getMessage());
     }
     return removedJobIds;
+  }
+
+  private enum JobType {
+    RETRY_JOB,
+    TENANT_JOB,
+    PROVIDER_JOB,
+    UNKNOWN
+  }
+
+  private static JobType determineJobType(final Scheduler scheduler, final JobKey jobKey)
+      throws SchedulerException {
+    if (jobKey.getName().startsWith(RETRY_KEY_PREFIX)) {
+      return JobType.RETRY_JOB;
+    }
+    if (TENANT_JOB_KEY.equals(jobKey.getName())) {
+      return JobType.TENANT_JOB;
+    }
+    if (isProviderJob(scheduler.getJobDetail(jobKey))) {
+      return JobType.PROVIDER_JOB;
+    }
+    return JobType.UNKNOWN;
+  }
+
+  /**
+   * @return the job ID of the run the trigger starts: a provider run has it in its trigger, the
+   *     tenant job in its job detail (as in {@link JobInfoUtil#createJobInfo})
+   */
+  private static String runJobId(JobDetail jobDetail, Trigger trigger) {
+    final var triggerJobId = trigger.getJobDataMap().getString(DATAKEY_JOB_ID);
+    return triggerJobId != null
+        ? triggerJobId
+        : jobDetail.getJobDataMap().getString(DATAKEY_JOB_ID);
   }
 
   private static boolean isProviderJob(JobDetail jobDetail) {
