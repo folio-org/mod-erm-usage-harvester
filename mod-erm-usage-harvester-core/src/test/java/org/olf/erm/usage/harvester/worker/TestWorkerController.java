@@ -4,6 +4,7 @@ import io.vertx.core.Future;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -27,6 +28,11 @@ final class TestWorkerController implements WorkerController {
   Throwable abortThrowable;
 
   final List<DeferCall> deferCalls = new ArrayList<>();
+
+  Optional<String> stopReason = Optional.empty();
+
+  /** Thrown by {@link #stopReason()} if set, like a job store that can't be reached */
+  RuntimeException stopRequestedFailure;
 
   @Override
   public void enqueue(List<QueueItem> items) {
@@ -62,6 +68,14 @@ final class TestWorkerController implements WorkerController {
   @Override
   public void end() {
     this.endWasCalled = true;
+  }
+
+  @Override
+  public Optional<String> stopReason() {
+    if (stopRequestedFailure != null) {
+      throw stopRequestedFailure;
+    }
+    return stopReason;
   }
 
   @Override

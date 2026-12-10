@@ -18,14 +18,36 @@ import org.folio.rest.jaxrs.model.JobInfo;
 import org.folio.rest.persist.Criteria.Criteria;
 import org.folio.rest.persist.Criteria.Criterion;
 import org.folio.rest.persist.PostgresClient;
+import org.quartz.JobDataMap;
 import org.quartz.JobDetail;
 import org.quartz.JobKey;
+import org.quartz.Trigger;
 
-public class JobInfoUtil {
+public final class JobInfoUtil {
 
   private JobInfoUtil() {}
 
-  public static JobInfo createJobInfo(JobDetail jobDetail) {
+  /**
+   * A {@link HarvestRetryJob} only starts a provider run, which gets its own job info. So it has no
+   * job info of its own, neither when it is scheduled nor when it runs (and it carries no
+   * timestamp). Without this check, it would be recorded as a provider job with the provider ID
+   * {@code retry::<providerId>}.
+   *
+   * @return {@code false} if the job gets no job info of its own
+   */
+  static boolean hasOwnJobInfo(JobDetail jobDetail) {
+    return !HarvestRetryJob.class.equals(jobDetail.getJobClass());
+  }
+
+  /**
+   * @param jobDetail the job detail properties of the given job instance
+   * @param trigger the trigger that starts the run
+   * @return the job info of the run
+   */
+  static JobInfo createJobInfo(JobDetail jobDetail, Trigger trigger) {
+    // A new map each time, since the periodic job's data is changed in place before a run
+    final var data = new JobDataMap(jobDetail.getJobDataMap());
+    data.putAll(trigger.getJobDataMap());
     JobInfo jobInfo = new JobInfo();
     JobKey jobKey = jobDetail.getKey();
     if (List.of(PERIODIC_JOB_KEY, TENANT_JOB_KEY).contains(jobKey.getName())) {
@@ -34,8 +56,8 @@ public class JobInfoUtil {
       jobInfo.setType(PROVIDER);
       jobInfo.setProviderId(jobKey.getName());
     }
-    jobInfo.setId(jobDetail.getJobDataMap().getString(DATAKEY_JOB_ID));
-    jobInfo.setTimestamp(jobDetail.getJobDataMap().getLong(DATAKEY_TIMESTAMP));
+    jobInfo.setId(data.getString(DATAKEY_JOB_ID));
+    jobInfo.setTimestamp(data.getLong(DATAKEY_TIMESTAMP));
     return jobInfo;
   }
 
@@ -44,7 +66,19 @@ public class JobInfoUtil {
         .upsert(TABLE_NAME_JOBS, jobInfo.getId(), jobInfo);
   }
 
-  public static Future<RowSet<Row>> deletePeriodicJobInfo(Vertx vertx, String tenantId) {
+  /**
+   * Deletes the job infos with the given IDs, e.g. those of runs removed before they started.
+   *
+   * @return a future that fails if any of them can't be deleted
+   */
+  public static Future<Void> deleteJobInfos(Vertx vertx, String tenantId, List<String> jobIds) {
+    final var postgresClient = PostgresClient.getInstance(vertx, tenantId);
+    return Future.all(
+            jobIds.stream().map(id -> postgresClient.delete(TABLE_NAME_JOBS, id)).toList())
+        .mapEmpty();
+  }
+
+  static Future<RowSet<Row>> deletePeriodicJobInfo(Vertx vertx, String tenantId) {
     Criterion deleteCriterion =
         new Criterion()
             .addCriterion(

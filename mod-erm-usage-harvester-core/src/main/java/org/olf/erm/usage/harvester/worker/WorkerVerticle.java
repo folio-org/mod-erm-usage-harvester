@@ -12,7 +12,9 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
@@ -24,10 +26,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * WorkerVerticle is a Vert.x Verticle responsible for fetching and uploading counter reports from a
- * specified usage data provider. It manages the lifecycle of the fetching and uploading process,
- * including handling failures, managing concurrency, and updating the usage data provider's state.
- * A run starts with the provider's fetch list, or with the given initial items instead.
+ * WorkerVerticle is a Vert.x Verticle responsible for downloading and uploading counter reports
+ * from a specified usage data provider. It manages the lifecycle of the downloading and uploading
+ * process, including handling failures, managing concurrency, and updating the usage data
+ * provider's state. A run starts with the provider's fetch list, or with the given initial items
+ * instead.
  *
  * <p>The verticle doesn't undeploy itself: whoever deployed it undeploys it once {@link
  * #getFinished()} has completed or failed, which closes the service endpoint in {@link #stop()}.
@@ -36,19 +39,13 @@ public class WorkerVerticle extends AbstractVerticle {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(WorkerVerticle.class);
 
-  private final ExtCounterReportsClient counterReportsClient;
-
-  private final ExtUsageDataProvidersClient usageDataProvidersClient;
+  private final TenantServices tenant;
 
   private final UsageDataProvider usageDataProvider;
 
-  private final int initialConcurrency;
-
-  private final ErrorHandlingLoader errorHandlingLoader;
+  private final RunOptions run;
 
   private final LoggerContext logCtx;
-
-  private final FetchItemBatch initialItemsPassedIn;
 
   // Set in start() on the Vert.x context, read by getFinished() and deferredItems() on the Quartz
   // thread.
@@ -57,60 +54,20 @@ public class WorkerVerticle extends AbstractVerticle {
   private ServiceEndpoint serviceEndpoint;
 
   /**
-   * @param counterReportsClient the client to retrieve counter reports
-   * @param usageDataProvidersClient the client to update the usage data providers state
-   * @param tenantId the tenants ID
+   * @param tenant the tenant's services the run reads from and writes to
    * @param usageDataProvider the usage data provider itself, needed by the counter reports client
    *     to create a fetch list
-   * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
-   *     parallel
-   * @param errorHandlingLoader loads the tenant's error handling settings
+   * @param run how the run goes: what it starts with, how parallel it starts, and when it stops
    */
   public WorkerVerticle(
-      final ExtCounterReportsClient counterReportsClient,
-      final ExtUsageDataProvidersClient usageDataProvidersClient,
-      final String tenantId,
+      final TenantServices tenant,
       final UsageDataProvider usageDataProvider,
-      final int initialConcurrency,
-      final ErrorHandlingLoader errorHandlingLoader) {
-    this(
-        counterReportsClient,
-        usageDataProvidersClient,
-        tenantId,
-        usageDataProvider,
-        initialConcurrency,
-        errorHandlingLoader,
-        FetchItemBatch.EMPTY);
-  }
+      final RunOptions run) {
+    this.tenant = requireNonNull(tenant);
+    this.usageDataProvider = requireNonNull(usageDataProvider);
+    this.run = requireNonNull(run);
 
-  /**
-   * @param counterReportsClient the client to retrieve counter reports
-   * @param usageDataProvidersClient the client to update the usage data providers state
-   * @param tenantId the tenants ID
-   * @param usageDataProvider the usage data provider itself, needed by the counter reports client
-   *     to create a fetch list
-   * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
-   *     parallel
-   * @param errorHandlingLoader loads the tenant's error handling settings
-   * @param initialItemsPassedIn the items to fetch; if empty, the run starts with the provider's
-   *     fetch list
-   */
-  public WorkerVerticle(
-      final ExtCounterReportsClient counterReportsClient,
-      final ExtUsageDataProvidersClient usageDataProvidersClient,
-      final String tenantId,
-      final UsageDataProvider usageDataProvider,
-      final int initialConcurrency,
-      final ErrorHandlingLoader errorHandlingLoader,
-      final FetchItemBatch initialItemsPassedIn) {
-    this.counterReportsClient = counterReportsClient;
-    this.usageDataProvidersClient = usageDataProvidersClient;
-    this.usageDataProvider = usageDataProvider;
-    this.initialConcurrency = initialConcurrency;
-    this.errorHandlingLoader = errorHandlingLoader;
-    this.initialItemsPassedIn = requireNonNull(initialItemsPassedIn);
-
-    this.logCtx = new LoggerContext(tenantId, usageDataProvider.getLabel());
+    this.logCtx = new LoggerContext(tenant.tenantId(), usageDataProvider.getLabel());
   }
 
   @Override
@@ -120,29 +77,30 @@ public class WorkerVerticle extends AbstractVerticle {
 
     try {
       // Only update the last harvesting date for regular harvesting runs, not for retry runs
-      if (initialItemsPassedIn.isEmpty()) {
+      if (run.initialItems().isEmpty()) {
         updateUDPLastHarvestingDate();
       }
 
-      final var ctrl = new DefaultWorkerController(vertx, initialConcurrency);
+      final var ctrl =
+          new DefaultWorkerController(vertx, run.initialConcurrency(), run.stopReason());
       controller.set(ctrl);
 
-      final var uploader = new Uploader(counterReportsClient, ctrl, logCtx);
+      final var uploader = new Uploader(tenant.counterReports(), ctrl::abort, logCtx);
       final var errorHandler =
-          FetcherErrorHandler.create(
+          DownloadErrorHandler.create(
               logCtx, ctrl, serviceEndpoint.getErrorHandlingStrategy(usageDataProvider));
-      final var fetcher =
-          new Fetcher(
-              counterReportsClient, usageDataProvider, serviceEndpoint, logCtx, errorHandler);
-      final var orchestrator = new Orchestrator(fetcher, uploader, ctrl, logCtx);
+      final var downloader =
+          new Downloader(
+              tenant.counterReports(), usageDataProvider, serviceEndpoint, logCtx, errorHandler);
+      final var orchestrator = new Orchestrator(downloader, uploader, ctrl, logCtx);
 
-      // Either use the passed in 'FetchItemBatch', otherwise retrieve it from the 'Fetcher'
+      // Either use the passed in 'FetchItemBatch', otherwise retrieve it from the 'Downloader'
       final Future<List<QueueItem>> initialItems =
-          initialItemsPassedIn.isPresent()
-              ? Future.succeededFuture(QueueItem.createList(initialItemsPassedIn))
-              : getMaxFailedAttempts().flatMap(fetcher::getFetchList).map(QueueItem::createList);
+          run.initialItems().isPresent()
+              ? Future.succeededFuture(QueueItem.createList(run.initialItems()))
+              : getMaxFailedAttempts().flatMap(downloader::getFetchList).map(QueueItem::createList);
 
-      // Starting the 'Orchestrator' means fetching the reports and uploading them
+      // Starting the 'Orchestrator' means downloading the reports and uploading them
       orchestrator.startWith(initialItems);
     } catch (RuntimeException e) {
       // Vert.x does not call stop() when start() fails
@@ -176,7 +134,13 @@ public class WorkerVerticle extends AbstractVerticle {
         .future()
         .onSuccess(v -> LOGGER.info(logCtx.createMsg("Processing completed")))
         .onFailure(
-            t -> LOGGER.error(logCtx.createMsg("Error during processing, {}", t.getMessage()), t));
+            t -> {
+              if (t instanceof WorkerStoppedException) {
+                LOGGER.info(logCtx.createMsg("Processing stopped: {}", t.getMessage()));
+              } else {
+                LOGGER.error(logCtx.createMsg("Error during processing, {}", t.getMessage()), t);
+              }
+            });
   }
 
   /**
@@ -189,7 +153,8 @@ public class WorkerVerticle extends AbstractVerticle {
   }
 
   private Future<Integer> getMaxFailedAttempts() {
-    return errorHandlingLoader
+    return tenant
+        .errorHandling()
         .load(context)
         .map(
             errorHandling ->
@@ -205,15 +170,72 @@ public class WorkerVerticle extends AbstractVerticle {
   }
 
   private void updateUDPLastHarvestingDate() {
-    usageDataProvidersClient
+    tenant
+        .usageDataProviders()
         .updateUDPLastHarvestingDate(usageDataProvider, Date.from(Instant.now()))
         .onSuccess(v -> LOGGER.info(logCtx.createMsg("Updated harvestingDate")))
         .onFailure(t -> LOGGER.error(logCtx.createMsg(t.getMessage()), t));
   }
 
-  /** Loads the tenant's error handling settings. */
+  /**
+   * The tenant's services a run reads from and writes to; all bound to one tenant.
+   *
+   * @param tenantId the tenant's ID
+   * @param counterReports the client to retrieve and upload counter reports
+   * @param usageDataProviders the client to update the usage data provider's state
+   * @param errorHandling loads the tenant's error handling settings
+   */
+  public record TenantServices(
+      String tenantId,
+      ExtCounterReportsClient counterReports,
+      ExtUsageDataProvidersClient usageDataProviders,
+      ErrorHandlingLoader errorHandling) {
+
+    public TenantServices {
+      requireNonNull(tenantId);
+      requireNonNull(counterReports);
+      requireNonNull(usageDataProviders);
+      requireNonNull(errorHandling);
+    }
+  }
+
+  /**
+   * How a run goes: what it starts with, how parallel it starts, and when it stops.
+   *
+   * @param initialItems the items to fetch; if empty, the run starts with the provider's fetch list
+   * @param initialConcurrency the initial maximum number of tasks that are allowed to run in
+   *     parallel; at least 1
+   * @param stopReason asked on the verticle's worker thread before each download, so it may block;
+   *     once it answers with a reason, the run is aborted and {@link #getFinished()} fails with a
+   *     {@link WorkerStoppedException} whose message contains the reason
+   */
+  public record RunOptions(
+      FetchItemBatch initialItems, int initialConcurrency, Supplier<Optional<String>> stopReason) {
+
+    public RunOptions {
+      requireNonNull(initialItems);
+      requireNonNull(stopReason);
+      if (initialConcurrency < 1) {
+        throw new IllegalArgumentException(
+            "initialConcurrency must be at least 1, but was " + initialConcurrency);
+      }
+    }
+  }
+
+  /**
+   * Loads the tenant's error handling settings. The verticle calls it on its own context, at most
+   * once per run, and only when the run starts with the provider's fetch list. Further error
+   * handling options are read through it as well.
+   */
   @FunctionalInterface
   public interface ErrorHandlingLoader {
     Future<ErrorHandling> load(Context context);
+  }
+
+  /** The cause of a run that was aborted because a stop was requested; the message says why */
+  public static final class WorkerStoppedException extends RuntimeException {
+    WorkerStoppedException(final String message) {
+      super(message);
+    }
   }
 }

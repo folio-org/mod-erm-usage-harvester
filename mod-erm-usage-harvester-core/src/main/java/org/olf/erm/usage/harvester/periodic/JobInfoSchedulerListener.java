@@ -48,6 +48,10 @@ public class JobInfoSchedulerListener extends SchedulerListenerSupport {
       log.error(e.getMessage(), e);
       return;
     }
+    if (jobDetail == null) {
+      // The job was deleted meanwhile, with its trigger: nothing to record or resume
+      return;
+    }
 
     String name = trigger.getJobKey().getName();
     String tenantId = trigger.getJobKey().getGroup();
@@ -61,7 +65,10 @@ public class JobInfoSchedulerListener extends SchedulerListenerSupport {
     deleteFuture
         .compose(
             rs -> {
-              JobInfo jobInfo = JobInfoUtil.createJobInfo(jobDetail);
+              if (!JobInfoUtil.hasOwnJobInfo(jobDetail)) {
+                return Future.<String>succeededFuture();
+              }
+              JobInfo jobInfo = JobInfoUtil.createJobInfo(jobDetail, trigger);
               return JobInfoUtil.upsertJobInfo(
                       vertx,
                       jobInfo

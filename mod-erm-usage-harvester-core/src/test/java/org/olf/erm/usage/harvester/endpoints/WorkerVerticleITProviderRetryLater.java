@@ -4,11 +4,13 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.folio.rest.jaxrs.model.Report;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
+import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 
 /**
@@ -25,9 +27,11 @@ public class WorkerVerticleITProviderRetryLater implements ServiceEndpointProvid
   public static final String UPLOAD_BEGIN = "2025-03-01";
   public static final int REPORTS_PER_FETCH = 5;
   public static final AtomicInteger CLOSED = new AtomicInteger();
+  public static final List<FetchItem> FETCHED = new CopyOnWriteArrayList<>();
 
   public static void reset() {
     CLOSED.set(0);
+    FETCHED.clear();
   }
 
   @Override
@@ -51,6 +55,7 @@ public class WorkerVerticleITProviderRetryLater implements ServiceEndpointProvid
       @Override
       public Future<List<CounterReport>> fetchReport(
           String report, String beginDate, String endDate) {
+        FETCHED.add(new FetchItem(report, beginDate, endDate));
         if (UPLOAD_BEGIN.equals(beginDate)) {
           return Future.succeededFuture(
               IntStream.range(0, REPORTS_PER_FETCH)

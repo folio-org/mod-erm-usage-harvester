@@ -7,6 +7,7 @@ import static org.folio.rest.jaxrs.model.JobInfo.Type.PERIODIC;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_JOB_ID;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_TIMESTAMP;
 import static org.olf.erm.usage.harvester.periodic.JobInfoUtil.createJobInfo;
+import static org.olf.erm.usage.harvester.periodic.JobInfoUtil.hasOwnJobInfo;
 
 import io.vertx.core.Vertx;
 import java.time.Instant;
@@ -38,11 +39,15 @@ public class JobInfoJobListener extends JobListenerSupport {
 
   @Override
   public void jobWasExecuted(JobExecutionContext context, JobExecutionException jobException) {
+    if (!hasOwnJobInfo(context.getJobDetail())) {
+      return;
+    }
+
     JobDetail jobDetail = context.getJobDetail();
     String tenant = jobDetail.getKey().getGroup();
 
     JobInfo jobInfo =
-        createJobInfo(jobDetail)
+        createJobInfo(jobDetail, context.getTrigger())
             .withStartedAt(context.getFireTime())
             .withFinishedAt(
                 Date.from(context.getFireTime().toInstant().plusMillis(context.getJobRunTime())));
@@ -57,14 +62,18 @@ public class JobInfoJobListener extends JobListenerSupport {
 
   @Override
   public void jobToBeExecuted(JobExecutionContext context) {
+    if (!hasOwnJobInfo(context.getJobDetail())) {
+      return;
+    }
+
     JobDetail jobDetail = context.getJobDetail();
     String tenant = jobDetail.getKey().getGroup();
 
-    JobInfo jobInfo = createJobInfo(jobDetail);
+    JobInfo jobInfo = createJobInfo(jobDetail, context.getTrigger());
     if (PERIODIC.equals(jobInfo.getType())) {
       jobDetail.getJobDataMap().put(DATAKEY_JOB_ID, UUID.randomUUID().toString());
       jobDetail.getJobDataMap().put(DATAKEY_TIMESTAMP, Instant.now().toEpochMilli());
-      JobInfo newJobInfo = createJobInfo(jobDetail);
+      JobInfo newJobInfo = createJobInfo(jobDetail, context.getTrigger());
       upsertJobInfo(newJobInfo.withStartedAt(context.getFireTime()).withNextStart(null), tenant);
     }
     upsertJobInfo(jobInfo.withStartedAt(null).withNextStart(context.getNextFireTime()), tenant);

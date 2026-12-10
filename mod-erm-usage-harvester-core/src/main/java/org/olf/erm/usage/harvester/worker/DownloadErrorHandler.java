@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * ServiceEndpoint#fetchReport(String, String, String)}.
  */
 @FunctionalInterface
-interface FetcherErrorHandler {
+interface DownloadErrorHandler {
 
   /**
    * Handles the exception thrown from {@link ServiceEndpoint#fetchReport(String, String, String)}
@@ -37,16 +37,16 @@ interface FetcherErrorHandler {
    */
   List<CounterReport> handleException(Throwable t, QueueItem queueItem);
 
-  static FetcherErrorHandler create(
+  static DownloadErrorHandler create(
       final LoggerContext logCtx,
       final WorkerController controller,
       final ErrorHandlingStrategy strategy) {
-    return new DefaultErrorHandler(logCtx, controller, strategy);
+    return new DefaultDownloadErrorHandler(logCtx, controller, strategy);
   }
 
-  class DefaultErrorHandler implements FetcherErrorHandler {
+  class DefaultDownloadErrorHandler implements DownloadErrorHandler {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultErrorHandler.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultDownloadErrorHandler.class);
 
     private final LoggerContext logCtx;
 
@@ -60,7 +60,7 @@ interface FetcherErrorHandler {
       LOGGER.info(logCtx.createMsg("{} Received {}", queueItem.item(), getMessageOrToString(t)));
 
       final var errorHandlingResult =
-          strategy.handleFetchError(queueItem.item(), queueItem.retryCount(), t);
+          strategy.handleDownloadError(queueItem.item(), queueItem.retryCount(), t);
 
       if (t instanceof CounterApiException e) {
         LOGGER.info(
@@ -142,7 +142,7 @@ interface FetcherErrorHandler {
       return Collections.emptyList();
     }
 
-    private DefaultErrorHandler(
+    private DefaultDownloadErrorHandler(
         final LoggerContext logCtx,
         final WorkerController controller,
         final ErrorHandlingStrategy strategy) {
