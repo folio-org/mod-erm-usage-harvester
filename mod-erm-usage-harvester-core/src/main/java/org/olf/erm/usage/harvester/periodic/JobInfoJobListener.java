@@ -7,6 +7,7 @@ import static org.folio.rest.jaxrs.model.JobInfo.Type.PERIODIC;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_JOB_ID;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_TIMESTAMP;
 import static org.olf.erm.usage.harvester.periodic.JobInfoUtil.createJobInfo;
+import static org.olf.erm.usage.harvester.periodic.JobInfoUtil.hasOwnJobInfo;
 
 import io.vertx.core.Vertx;
 import java.time.Instant;
@@ -38,7 +39,7 @@ public class JobInfoJobListener extends JobListenerSupport {
 
   @Override
   public void jobWasExecuted(JobExecutionContext context, JobExecutionException jobException) {
-    if (isTriggerOnly(context)) {
+    if (!hasOwnJobInfo(context.getJobDetail())) {
       return;
     }
 
@@ -61,7 +62,7 @@ public class JobInfoJobListener extends JobListenerSupport {
 
   @Override
   public void jobToBeExecuted(JobExecutionContext context) {
-    if (isTriggerOnly(context)) {
+    if (!hasOwnJobInfo(context.getJobDetail())) {
       return;
     }
 
@@ -76,14 +77,6 @@ public class JobInfoJobListener extends JobListenerSupport {
       upsertJobInfo(newJobInfo.withStartedAt(context.getFireTime()).withNextStart(null), tenant);
     }
     upsertJobInfo(jobInfo.withStartedAt(null).withNextStart(context.getNextFireTime()), tenant);
-  }
-
-  /**
-   * A {@link HarvestRetryJob} only starts a provider run, which gets its own job info. Without this
-   * check, it would be recorded as a provider job with the provider ID {@code retry::<providerId>}.
-   */
-  private static boolean isTriggerOnly(JobExecutionContext context) {
-    return HarvestRetryJob.class.equals(context.getJobDetail().getJobClass());
   }
 
   private void upsertJobInfo(JobInfo jobInfo, String tenant) {

@@ -23,16 +23,28 @@ import org.quartz.JobDetail;
 import org.quartz.JobKey;
 import org.quartz.Trigger;
 
-public class JobInfoUtil {
+public final class JobInfoUtil {
 
   private JobInfoUtil() {}
+
+  /**
+   * A {@link HarvestRetryJob} only starts a provider run, which gets its own job info. So it has no
+   * job info of its own, neither when it is scheduled nor when it runs (and it carries no
+   * timestamp). Without this check, it would be recorded as a provider job with the provider ID
+   * {@code retry::<providerId>}.
+   *
+   * @return {@code false} if the job gets no job info of its own
+   */
+  static boolean hasOwnJobInfo(JobDetail jobDetail) {
+    return !HarvestRetryJob.class.equals(jobDetail.getJobClass());
+  }
 
   /**
    * @param jobDetail the job detail properties of the given job instance
    * @param trigger the trigger that starts the run
    * @return the job info of the run
    */
-  public static JobInfo createJobInfo(JobDetail jobDetail, Trigger trigger) {
+  static JobInfo createJobInfo(JobDetail jobDetail, Trigger trigger) {
     // A new map each time, since the periodic job's data is changed in place before a run
     final var data = new JobDataMap(jobDetail.getJobDataMap());
     data.putAll(trigger.getJobDataMap());
@@ -66,7 +78,7 @@ public class JobInfoUtil {
         .mapEmpty();
   }
 
-  public static Future<RowSet<Row>> deletePeriodicJobInfo(Vertx vertx, String tenantId) {
+  static Future<RowSet<Row>> deletePeriodicJobInfo(Vertx vertx, String tenantId) {
     Criterion deleteCriterion =
         new Criterion()
             .addCriterion(
