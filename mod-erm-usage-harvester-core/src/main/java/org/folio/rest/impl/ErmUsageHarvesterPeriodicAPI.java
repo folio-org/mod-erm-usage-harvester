@@ -69,7 +69,7 @@ public class ErmUsageHarvesterPeriodicAPI implements ErmUsageHarvesterPeriodic {
               if (ar.succeeded()) {
                 if (ar.result().rowCount() == 1) {
                   try {
-                    SchedulingUtil.deleteJob(okapiHeaders.get(XOkapiHeaders.TENANT));
+                    SchedulingUtil.deletePeriodicJob(okapiHeaders.get(XOkapiHeaders.TENANT));
                   } finally {
                     asyncResultHandler.handle(Future.succeededFuture(Response.noContent().build()));
                   }

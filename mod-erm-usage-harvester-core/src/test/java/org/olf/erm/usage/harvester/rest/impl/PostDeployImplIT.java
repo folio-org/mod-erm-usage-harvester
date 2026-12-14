@@ -5,6 +5,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.olf.erm.usage.harvester.TestUtil.ENTITLEMENTS_URL_PATTERN;
 import static org.olf.erm.usage.harvester.TestUtil.shutdownSchedulers;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.PERIODIC_JOB_KEY;
@@ -14,10 +15,10 @@ import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
-import io.vertx.ext.unit.Async;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import java.sql.Date;
+import java.time.Duration;
 import java.time.Instant;
 import org.folio.rest.RestVerticle;
 import org.folio.rest.jaxrs.model.PeriodicConfig;
@@ -30,13 +31,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.olf.erm.usage.harvester.PostgresContainerRule;
 import org.olf.erm.usage.harvester.periodic.PeriodicConfigPgUtil;
-import org.quartz.JobDetail;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.TriggerKey;
 import org.quartz.impl.StdSchedulerFactory;
-import org.quartz.listeners.SchedulerListenerSupport;
 
 @RunWith(VertxUnitRunner.class)
 public class PostDeployImplIT {
@@ -87,39 +86,19 @@ public class PostDeployImplIT {
   }
 
   @Test
-  public void testThatPostDeployImplIsSchedulingJobs(TestContext context)
-      throws SchedulerException {
-    Async async = context.async(3);
-
-    scheduler.getListenerManager().addSchedulerListener(new SchedulerListenerAsyncCountdown(async));
+  public void testThatPostDeployImplIsSchedulingJobs() {
     options.getConfig().put("testing", false);
-    vertx
-        .deployVerticle(RestVerticle.class.getName(), options)
-        .onComplete(
-            context.asyncAssertSuccess(
-                s ->
-                    vertx.setTimer(
-                        2000 // give listener some time to execute
-                        ,
-                        l -> async.countDown())));
+    vertx.deployVerticle(RestVerticle.class.getName(), options).await();
 
-    async.awaitSuccess(5000);
-    assertThat(scheduler.checkExists(new JobKey(PERIODIC_JOB_KEY, TENANT))).isTrue();
-    assertThat(scheduler.checkExists(new TriggerKey(PERIODIC_JOB_KEY, TENANT))).isTrue();
-    assertThat(scheduler.checkExists(new JobKey(PERIODIC_JOB_KEY, TENANT2))).isTrue();
-    assertThat(scheduler.checkExists(new TriggerKey(PERIODIC_JOB_KEY, TENANT2))).isTrue();
-  }
-
-  private static class SchedulerListenerAsyncCountdown extends SchedulerListenerSupport {
-    private final Async async;
-
-    @Override
-    public void jobAdded(JobDetail jobDetail) {
-      async.countDown();
-    }
-
-    public SchedulerListenerAsyncCountdown(Async async) {
-      this.async = async;
-    }
+    // PostDeployImpl schedules the periodic jobs of both tenants after the deployment
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(
+            () -> {
+              assertThat(scheduler.checkExists(new JobKey(PERIODIC_JOB_KEY, TENANT))).isTrue();
+              assertThat(scheduler.checkExists(new TriggerKey(PERIODIC_JOB_KEY, TENANT))).isTrue();
+              assertThat(scheduler.checkExists(new JobKey(PERIODIC_JOB_KEY, TENANT2))).isTrue();
+              assertThat(scheduler.checkExists(new TriggerKey(PERIODIC_JOB_KEY, TENANT2))).isTrue();
+            });
   }
 }

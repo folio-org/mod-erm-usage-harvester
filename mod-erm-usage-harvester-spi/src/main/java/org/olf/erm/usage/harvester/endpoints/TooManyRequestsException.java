@@ -3,6 +3,8 @@ package org.olf.erm.usage.harvester.endpoints;
 /**
  * Exception thrown if {@link ServiceEndpoint#fetchReport(String, String, String)} received an error
  * indicating rate-limiting or throttling from the provider (HTTP 429).
+ *
+ * <p>TODO (UIEUS-431): Remove this
  */
 public class TooManyRequestsException extends RuntimeException {
 

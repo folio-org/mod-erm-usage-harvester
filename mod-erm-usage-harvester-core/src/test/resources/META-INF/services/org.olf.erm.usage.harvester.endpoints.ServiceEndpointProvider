@@ -7,3 +7,5 @@ org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderFailsInitializatio
 org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderLifecycle
 org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderAbort
 org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderRetryLater
+org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderGated
+org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderRetryOnce

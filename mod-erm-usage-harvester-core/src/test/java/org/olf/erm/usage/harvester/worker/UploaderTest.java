@@ -9,6 +9,7 @@ import io.vertx.core.http.HttpVersion;
 import io.vertx.core.json.JsonArray;
 import io.vertx.ext.web.client.HttpResponse;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntUnaryOperator;
@@ -28,17 +29,17 @@ class UploaderTest {
   private static final List<CounterReport> COUNTER_REPORTS =
       List.of(new CounterReport().withReportName("TR").withYearMonth("2025-01"));
 
-  private TestWorkerController controller;
+  private List<String> failures;
 
   @BeforeEach
   void beforeTest() {
-    controller = new TestWorkerController();
+    failures = new ArrayList<>();
   }
 
   @Test
   void testUploadReportsWithSuccess() {
     final var counterReportsClient = new TestCounterReportsClient(null);
-    final var uploader = new Uploader(counterReportsClient, controller, LOG_CTX);
+    final var uploader = new Uploader(counterReportsClient, failures::add, LOG_CTX);
 
     final var receivedFuture = uploader.uploadReports(COUNTER_REPORTS);
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
@@ -48,11 +49,11 @@ class UploaderTest {
   void testUploadReportsWithFailure() {
     final var counterReportsClient =
         new TestCounterReportsClient(new RuntimeException("Something went wrong"));
-    final var uploader = new Uploader(counterReportsClient, controller, LOG_CTX);
+    final var uploader = new Uploader(counterReportsClient, failures::add, LOG_CTX);
 
     final var receivedFuture = uploader.uploadReports(COUNTER_REPORTS);
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
-    assertThat(controller.abortMessage).isEmpty();
+    assertThat(failures).isEmpty();
 
     // To max out the number of failed uploads
     uploader.uploadReports(COUNTER_REPORTS);
@@ -60,18 +61,18 @@ class UploaderTest {
     uploader.uploadReports(COUNTER_REPORTS);
     uploader.uploadReports(COUNTER_REPORTS);
 
-    assertThat(controller.abortMessage).isEqualTo("Stopping after 5 failed uploads in a row");
+    assertThat(failures).containsExactly("Stopping after 5 failed uploads in a row");
   }
 
   @Test
   void testNonSuccessStatusCountsAsFailedUpload() {
     final var uploader =
-        new Uploader(new StatusCodeCounterReportsClient(call -> 500), controller, LOG_CTX);
+        new Uploader(new StatusCodeCounterReportsClient(call -> 500), failures::add, LOG_CTX);
 
     final var receivedFuture = uploader.uploadReports(createCounterReports(5));
 
     assertThat(receivedFuture.failed()).as("... the upload stopped").isTrue();
-    assertThat(controller.abortMessage).isEqualTo("Stopping after 5 failed uploads in a row");
+    assertThat(failures).containsExactly("Stopping after 5 failed uploads in a row");
   }
 
   @Test
@@ -79,12 +80,12 @@ class UploaderTest {
     // every third upload fails: 5 failed uploads in total, but never 5 in a row
     final var counterReportsClient =
         new StatusCodeCounterReportsClient(call -> call % 3 == 2 ? 500 : 201);
-    final var uploader = new Uploader(counterReportsClient, controller, LOG_CTX);
+    final var uploader = new Uploader(counterReportsClient, failures::add, LOG_CTX);
 
     final var receivedFuture = uploader.uploadReports(createCounterReports(15));
 
     assertThat(receivedFuture.succeeded()).as("... the future succeeded").isTrue();
-    assertThat(controller.abortMessage).isEmpty();
+    assertThat(failures).isEmpty();
     assertThat(counterReportsClient.calls().get())
         .as("... all reports were uploaded")
         .isEqualTo(15);

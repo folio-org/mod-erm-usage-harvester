@@ -4,10 +4,12 @@ import io.vertx.core.AsyncResult;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
+import java.util.List;
 import java.util.Map;
 import javax.ws.rs.core.Response;
 import org.folio.rest.jaxrs.model.TenantAttributes;
 import org.folio.rest.tools.utils.TenantTool;
+import org.olf.erm.usage.harvester.periodic.JobInfoUtil;
 import org.olf.erm.usage.harvester.periodic.SchedulingUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,8 +30,22 @@ public class TenantAPIImpl extends TenantAPI {
       wrappedHandler =
           ar -> {
             if (ar.succeeded() && ar.result().getStatus() / 100 == 2) {
-              log.info("Tenant: {}, removing scheduled job on disable or purge", tenantId);
-              SchedulingUtil.deleteJob(tenantId);
+              log.info(
+                  "Tenant: {}, removing scheduled jobs and pending retries on disable or purge",
+                  tenantId);
+              final List<String> removedJobIds = SchedulingUtil.deleteAllJobs(tenantId);
+              // A purge has dropped the tenant's job infos already
+              if (!isPurge(tenantAttributes) && !removedJobIds.isEmpty()) {
+                JobInfoUtil.deleteJobInfos(context.owner(), tenantId, removedJobIds)
+                    .onFailure(
+                        t ->
+                            log.warn(
+                                "Tenant: {}, error deleting the job infos of removed runs",
+                                tenantId,
+                                t))
+                    .onComplete(v -> handler.handle(ar));
+                return;
+              }
             }
             handler.handle(ar);
           };
@@ -51,9 +67,12 @@ public class TenantAPIImpl extends TenantAPI {
     if (tenantAttributes == null) {
       return false;
     }
-    boolean isPurge = Boolean.TRUE.equals(tenantAttributes.getPurge());
     boolean isDisable =
         tenantAttributes.getModuleFrom() != null && tenantAttributes.getModuleTo() == null;
-    return isPurge || isDisable;
+    return isPurge(tenantAttributes) || isDisable;
+  }
+
+  private static boolean isPurge(TenantAttributes tenantAttributes) {
+    return Boolean.TRUE.equals(tenantAttributes.getPurge());
   }
 }

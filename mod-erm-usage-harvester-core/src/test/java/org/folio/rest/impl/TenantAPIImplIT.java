@@ -2,6 +2,8 @@ package org.folio.rest.impl;
 
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.folio.rest.impl.ErmUsageHarvesterAPI.TABLE_NAME_JOBS;
 import static org.olf.erm.usage.harvester.TestUtil.shutdownSchedulers;
 import static org.olf.erm.usage.harvester.periodic.SchedulingUtil.PERIODIC_JOB_KEY;
 
@@ -13,18 +15,25 @@ import io.vertx.core.json.JsonObject;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import io.vertx.ext.web.client.WebClient;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Date;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
 import org.folio.okapi.common.XOkapiHeaders;
 import org.folio.rest.RestVerticle;
 import org.folio.rest.client.TenantClient;
+import org.folio.rest.jaxrs.model.JobInfo;
 import org.folio.rest.jaxrs.model.PeriodicConfig;
 import org.folio.rest.jaxrs.model.PeriodicConfig.PeriodicInterval;
 import org.folio.rest.jaxrs.model.TenantAttributes;
+import org.folio.rest.persist.Criteria.Criteria;
+import org.folio.rest.persist.Criteria.Criterion;
+import org.folio.rest.persist.PostgresClient;
 import org.folio.rest.tools.utils.NetworkUtils;
 import org.folio.rest.tools.utils.TenantInit;
 import org.junit.AfterClass;
@@ -33,6 +42,9 @@ import org.junit.ClassRule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.olf.erm.usage.harvester.PostgresContainerRule;
+import org.olf.erm.usage.harvester.periodic.JobInfoSchedulerListener;
+import org.olf.erm.usage.harvester.periodic.RetryRunTestSupport;
+import org.olf.erm.usage.harvester.periodic.SchedulingUtil;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
@@ -227,9 +239,63 @@ public class TenantAPIImplIT {
   }
 
   @Test
-  public void testDisableRemovesScheduledJob(TestContext context) throws SchedulerException {
+  public void testDisableRemovesPendingProviderRunsAndTheirJobInfos() throws Exception {
+    final var providerId = UUID.randomUUID().toString();
+    final var providerJobKey = new JobKey(providerId, TENANT);
+    TenantInit.exec(tenantClient, ENABLE_ATTRS, TENANT_INIT_TIMEOUT)
+        .toCompletionStage()
+        .toCompletableFuture()
+        .get(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
+    // With testing=true, PostDeployImpl doesn't register the listener that writes job infos
+    final var jobInfoListener = new JobInfoSchedulerListener(vertx);
+    scheduler.getListenerManager().addSchedulerListener(jobInfoListener);
+    // Nothing fires while the scheduler is in standby, so the run stays pending
+    scheduler.standby();
+    try {
+      SchedulingUtil.scheduleProviderJob(scheduler, TENANT, providerId);
+      await()
+          .alias("the job info of the waiting run is written")
+          .atMost(Duration.ofMillis(TENANT_INIT_TIMEOUT))
+          .pollInterval(Duration.ofMillis(100))
+          .until(() -> findJobInfos(providerId).size() == 1);
+
+      TenantInit.exec(tenantClient, DISABLE_ATTRS, TENANT_INIT_TIMEOUT)
+          .toCompletionStage()
+          .toCompletableFuture()
+          .get(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
+
+      assertThat(scheduler.checkExists(providerJobKey)).isFalse();
+      assertThat(findJobInfos(providerId))
+          .as("... the job info of the run that never started is gone")
+          .isEmpty();
+    } finally {
+      scheduler.getListenerManager().removeSchedulerListener(jobInfoListener);
+      scheduler.start();
+    }
+  }
+
+  private static List<JobInfo> findJobInfos(String providerId) throws Exception {
+    return PostgresClient.getInstance(vertx, TENANT)
+        .get(
+            TABLE_NAME_JOBS,
+            JobInfo.class,
+            new Criterion(
+                new Criteria().addField("'providerId'").setOperation("=").setVal(providerId)),
+            false)
+        .toCompletionStage()
+        .toCompletableFuture()
+        .get(TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS)
+        .getResults();
+  }
+
+  @Test
+  public void testDisableRemovesScheduledJobAndRetries(TestContext context)
+      throws SchedulerException {
+    final var retryJobKey = RetryRunTestSupport.retryJobKey(TENANT, "provider");
     postPeriodicConfig(TENANT);
     assertJobExists(TENANT, true);
+    RetryRunTestSupport.scheduleRetryJob(scheduler, TENANT, "provider");
+    assertThat(scheduler.checkExists(retryJobKey)).isTrue();
 
     TenantInit.exec(tenantClient, DISABLE_ATTRS, TENANT_INIT_TIMEOUT)
         .onComplete(
@@ -237,6 +303,9 @@ public class TenantAPIImplIT {
                 v -> {
                   try {
                     assertJobExists(TENANT, false);
+                    assertThat(scheduler.checkExists(retryJobKey))
+                        .as("... and its pending retries")
+                        .isFalse();
                   } catch (SchedulerException e) {
                     context.fail(e);
                   }

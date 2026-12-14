@@ -6,10 +6,12 @@ import io.vertx.core.Vertx;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.olf.erm.usage.harvester.FetchItem;
 
 /**
@@ -36,8 +38,8 @@ interface WorkerController {
   void startQueueWith(Function<QueueItem, Future<Void>> callback);
 
   /**
-   * Aborts the run: it fails with {@code cause}, no new fetches are started and results of fetches
-   * still running are discarded.
+   * Aborts the run: it fails with {@code cause}, no new downloads are started and results of
+   * downloads still running are discarded.
    *
    * @param cause the exception thrown
    */
@@ -51,7 +53,7 @@ interface WorkerController {
   void abort(String message);
 
   /**
-   * @return true once the run was aborted; results of fetches completing afterwards are discarded
+   * @return true once the run was aborted; results of downloads completing afterwards are discarded
    */
   boolean isAborted();
 
@@ -70,14 +72,14 @@ interface WorkerController {
   void defer(List<QueueItem> items, Instant dueAt);
 
   /**
-   * TODO (MODEUSHARV-202): The consumer of the {@link WorkerVerticle} doesn't retrieve the list of
-   * {@link DeferredQueueItem}s yet. So they are not used yet, but they will be. See also <a
-   * href="https://github.com/folio-org/mod-erm-usage-harvester/pull/245/changes#r4755473374">this
-   * comment</a>.
-   *
    * @return an immutable snapshot of the deferred items, which are retried later in a separate run
    */
   List<DeferredQueueItem> deferred();
+
+  /**
+   * @return why the run has to stop, or empty if it may go on
+   */
+  Optional<String> stopReason();
 
   final class DefaultWorkerController implements WorkerController {
 
@@ -95,13 +97,21 @@ interface WorkerController {
 
     private final List<DeferredQueueItem> deferred;
 
+    private final Supplier<Optional<String>> stopReason;
+
     /**
      * @param vertx the entry point to the Vert.x core
      * @param initialConcurrency the initial concurrency
+     * @param stopReason answers {@link #stopReason()}; it may block, so it is only asked on a
+     *     worker thread
      */
-    DefaultWorkerController(final Vertx vertx, final int initialConcurrency) {
+    DefaultWorkerController(
+        final Vertx vertx,
+        final int initialConcurrency,
+        final Supplier<Optional<String>> stopReason) {
       this.vertx = vertx;
       this.maxConcurrency = initialConcurrency;
+      this.stopReason = stopReason;
 
       this.currentTasks = new AtomicInteger(0);
       this.queue = new LinkedBlockingQueue<>();
@@ -206,6 +216,12 @@ interface WorkerController {
     @Override
     public synchronized List<DeferredQueueItem> deferred() {
       return List.copyOf(deferred);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public Optional<String> stopReason() {
+      return stopReason.get();
     }
 
     /**

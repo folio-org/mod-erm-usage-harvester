@@ -10,6 +10,7 @@ import io.vertx.core.Future;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.ext.web.client.HttpResponse;
 import java.util.List;
+import java.util.function.Consumer;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
 import org.slf4j.Logger;
@@ -30,22 +31,22 @@ final class Uploader {
 
   private final ExtCounterReportsClient counterReportsClient;
 
-  private final WorkerController controller;
+  private final Consumer<String> onFailureCallback;
 
   private int failedUploadCount = 0;
 
   /**
    * @param counterReportsClient the client to upload counter reports to
-   * @param controller the worker controller
+   * @param onFailureCallback function to call on upload failure
    * @param logCtx the logger context
    */
   Uploader(
       final ExtCounterReportsClient counterReportsClient,
-      final WorkerController controller,
+      final Consumer<String> onFailureCallback,
       final LoggerContext logCtx) {
     this.logCtx = logCtx;
     this.counterReportsClient = counterReportsClient;
-    this.controller = controller;
+    this.onFailureCallback = onFailureCallback;
 
     this.failedUploadCount = 0;
   }
@@ -99,7 +100,7 @@ final class Uploader {
   private Future<Void> toFuture(final AsyncResult<HttpResponse<Buffer>> asyncResult) {
     if (failedUploadCount >= MAX_FAILED_UPLOAD_COUNT) {
       final var msg = "Stopping after " + MAX_FAILED_UPLOAD_COUNT + " failed uploads in a row";
-      controller.abort(msg);
+      onFailureCallback.accept(msg);
       return failedFuture(msg);
     } else {
       return succeededFuture();

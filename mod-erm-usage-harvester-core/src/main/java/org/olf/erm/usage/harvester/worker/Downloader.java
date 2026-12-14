@@ -17,13 +17,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Fetches reports from a usage data provider: determines which reports still need to be fetched,
- * combining months into fewer requests where possible, and fetches them via the provider's service
- * endpoint. Failed fetches are passed to a {@link FetcherErrorHandler}.
+ * Downloads reports from a usage data provider: determines which reports still need to be
+ * downloaded, combining months into fewer requests where possible, and downloads them via the
+ * provider's service endpoint. Failed downloads are passed to a {@link DownloadErrorHandler}.
  */
-final class Fetcher {
+final class Downloader {
 
-  private static final Logger LOGGER = LoggerFactory.getLogger(Fetcher.class);
+  private static final Logger LOGGER = LoggerFactory.getLogger(Downloader.class);
 
   private static final int MAX_RANGE = 12;
 
@@ -35,21 +35,21 @@ final class Fetcher {
 
   private final ServiceEndpoint serviceEndpoint;
 
-  private final FetcherErrorHandler errorHandler;
+  private final DownloadErrorHandler errorHandler;
 
   /**
    * @param counterReportsClient the counter reports client to get the fetch list from
-   * @param usageDataProvider the usage data provider to fetch reports for
-   * @param serviceEndpoint the service endpoint to use for fetching reports
+   * @param usageDataProvider the usage data provider to download reports for
+   * @param serviceEndpoint the service endpoint to use for downloading reports
    * @param logCtx the logger context
-   * @param errorHandler the fetcher error handler taking care of error handling
+   * @param errorHandler the download error handler taking care of error handling
    */
-  Fetcher(
+  Downloader(
       final ExtCounterReportsClient counterReportsClient,
       final UsageDataProvider usageDataProvider,
       final ServiceEndpoint serviceEndpoint,
       final LoggerContext logCtx,
-      final FetcherErrorHandler errorHandler) {
+      final DownloadErrorHandler errorHandler) {
     this.logCtx = logCtx;
     this.counterReportsClient = counterReportsClient;
     this.usageDataProvider = usageDataProvider;
@@ -71,20 +71,20 @@ final class Fetcher {
         .map(
             list -> {
               if (list.isEmpty()) {
-                LOGGER.info(logCtx.createMsg("No reports need to be fetched."));
+                LOGGER.info(logCtx.createMsg("No reports need to be downloaded."));
               }
               return list;
             })
-        .map(Fetcher::collapse);
+        .map(Downloader::collapse);
   }
 
   /**
-   * Fetches a report from a provider using the {@link ServiceEndpoint} to do so.
+   * Downloads reports from a provider using the {@link ServiceEndpoint} to do so.
    *
-   * @param queueItem the queue item to fetch the report for
+   * @param queueItem the queue item to download the report for
    * @return a future list of counter reports
    */
-  Future<List<CounterReport>> fetchReport(final QueueItem queueItem) {
+  Future<List<CounterReport>> downloadReports(final QueueItem queueItem) {
     final var item = queueItem.item();
     LOGGER.info(logCtx.createMsg("processing {}", item));
     // compose: an exception thrown by the endpoint itself is handled like a failed fetch
