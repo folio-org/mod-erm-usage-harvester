@@ -102,7 +102,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
         usageDataProvidersClient.getActiveProviderById(providerId).await();
     final ErrorHandling errorHandling =
         ErrorHandlingResolver.resolve(
-            usageDataProvider, ErrorHandlingPgUtil.get(vertxContext, tenantId).await());
+            usageDataProvider, loadErrorHandling(vertxContext, tenantId).await());
 
     // Create the Verticle and deploy it
     final var jobState = new JobStateMachine(scheduler, tenantId, providerId, isRetryRun());
@@ -140,6 +140,11 @@ public class HarvestProviderJob extends AbstractHarvestJob {
         SchedulingUtil.scheduleRetryJob(scheduler, tenantId, providerId, deferredItems);
       }
     }
+  }
+
+  /** Loads the tenant's stored error handling settings, package-scoped for testing */
+  Future<ErrorHandling> loadErrorHandling(final Context vertxContext, final String tenantId) {
+    return ErrorHandlingPgUtil.get(vertxContext, tenantId);
   }
 
   /**
