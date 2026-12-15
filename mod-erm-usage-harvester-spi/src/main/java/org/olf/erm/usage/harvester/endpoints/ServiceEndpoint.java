@@ -207,13 +207,13 @@ public interface ServiceEndpoint extends AutoCloseable {
   }
 
   /**
-   * Returns the strategy that decides how failed fetches of this endpoint are handled. Override it
-   * to customize the handling.
+   * Returns this endpoint's own strategy for failed fetches, if it has one. Override it to
+   * customize the handling; by default the harvester uses its own strategy.
    *
    * @param provider the provider failed reports are created for
-   * @return An error handling strategy.
+   * @return this endpoint's error handling strategy, or empty to use the harvester's default
    */
-  default ErrorHandlingStrategy getErrorHandlingStrategy(UsageDataProvider provider) {
-    return ErrorHandlingStrategy.create(provider);
+  default Optional<ErrorHandlingStrategy> getErrorHandlingStrategy(UsageDataProvider provider) {
+    return Optional.empty();
   }
 }

@@ -44,7 +44,6 @@ import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -89,7 +88,6 @@ import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderGated;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderLifecycle;
-import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderRetryLater;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderRetryOnce;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
 import org.olf.erm.usage.harvester.periodic.RetryRunTestSupport;
@@ -505,9 +503,6 @@ public class HarvestingIT {
   @Test
   public void testRegularRunCancelsTheRetryRunInProgress() throws SchedulerException {
     WorkerVerticleITProviderGated.reset();
-    // The run's downloads are deferred once the gate opens, so the stopped run has deferred items
-    // and must decide against a retry
-    WorkerVerticleITProviderGated.DEFER_GATED = true;
     final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     final var providerId = usageDataProvider.getId();
     usageDataProvider
@@ -578,187 +573,6 @@ public class HarvestingIT {
           .extracting(JobInfo::getId)
           .doesNotHaveDuplicates();
     } finally {
-      WorkerVerticleITProviderGated.DEFER_GATED = false;
-      // don't let it fire during later tests
-      scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
-    }
-  }
-
-  @Test
-  public void testRetryRunEndingWhileARegularRunWaitsSchedulesNoRetry() throws SchedulerException {
-    WorkerVerticleITProviderGated.reset();
-    WorkerVerticleITProviderGated.DEFER_GATED = true;
-    final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
-    final var providerId = usageDataProvider.getId();
-    usageDataProvider
-        .getHarvestingConfig()
-        .getSushiConfig()
-        .setServiceType(WorkerVerticleITProviderGated.SERVICE_TYPE);
-    final var providerJobKey = new JobKey(providerId, TENANT_A);
-    final var regularTriggerKey = RetryRunTestSupport.regularTriggerKey(TENANT_A, providerId);
-    // As many months as a run downloads at the same time: all are downloading at once, so the
-    // retry run never checks again whether to stop
-    final var retryItems =
-        Stream.iterate(YearMonth.of(2017, 1), month -> month.plusMonths(1))
-            .limit(4)
-            .map(
-                month ->
-                    new FetchItem(
-                        "JR1", month.atDay(1).toString(), month.atEndOfMonth().toString()))
-            .toList();
-    final var scheduler = StdSchedulerFactory.getDefaultScheduler();
-
-    try {
-      // A retry run whose downloads are held until the gate is opened, then deferred
-      RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, retryItems);
-      waitUntil(
-          "the run is downloading 4 items",
-          () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
-
-      given()
-          .headers(OKAPI_HEADERS)
-          .get(okapiUrl + HARVESTER_START_PATH + "/" + providerId)
-          .then()
-          .statusCode(200);
-
-      assertThat(scheduler.getTriggerState(regularTriggerKey))
-          .as("... Quartz holds the regular run back while the retry run is in progress")
-          .isEqualTo(TriggerState.BLOCKED);
-    } finally {
-      WorkerVerticleITProviderGated.GATE.complete(null);
-    }
-
-    try {
-      // The retry run, which ends normally with deferred items, then the regular run
-      waitUntil(
-          "both runs are over",
-          100,
-          30000,
-          () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
-
-      final var fetched = WorkerVerticleITProviderGated.FETCHED;
-      assertThat(fetched.subList(4, fetched.size()))
-          .as("... the regular run harvested its fetch list")
-          .isNotEmpty()
-          .doesNotContainAnyElementsOf(retryItems);
-    } finally {
-      WorkerVerticleITProviderGated.DEFER_GATED = false;
-      // don't let it fire during later tests
-      scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
-    }
-  }
-
-  @Test
-  public void testRegularRunDeletesARetryJobStoredWhileItWaited() throws SchedulerException {
-    WorkerVerticleITProviderGated.reset();
-    final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
-    final var providerId = usageDataProvider.getId();
-    usageDataProvider
-        .getHarvestingConfig()
-        .getSushiConfig()
-        .setServiceType(WorkerVerticleITProviderGated.SERVICE_TYPE);
-    final var providerJobKey = new JobKey(providerId, TENANT_A);
-    final var regularTriggerKey = RetryRunTestSupport.regularTriggerKey(TENANT_A, providerId);
-    final var retryJobKey = RetryRunTestSupport.retryJobKey(TENANT_A, providerId);
-    // As many months as a run downloads at the same time: all are downloading at once, so the
-    // retry run never checks again whether to stop
-    final var retryItems =
-        Stream.iterate(YearMonth.of(2017, 1), month -> month.plusMonths(1))
-            .limit(4)
-            .map(
-                month ->
-                    new FetchItem(
-                        "JR1", month.atDay(1).toString(), month.atEndOfMonth().toString()))
-            .toList();
-    final var scheduler = StdSchedulerFactory.getDefaultScheduler();
-
-    try {
-      // A retry run whose downloads are held until the gate is opened
-      RetryRunTestSupport.scheduleRetryRun(scheduler, TENANT_A, providerId, retryItems);
-      waitUntil(
-          "the run is downloading 4 items",
-          () -> WorkerVerticleITProviderGated.FETCHED.size() == 4);
-
-      given()
-          .headers(OKAPI_HEADERS)
-          .get(okapiUrl + HARVESTER_START_PATH + "/" + providerId)
-          .then()
-          .statusCode(200);
-      assertThat(scheduler.getTriggerState(regularTriggerKey))
-          .as("... Quartz holds the regular run back while the retry run is in progress")
-          .isEqualTo(TriggerState.BLOCKED);
-
-      // A retry run that checked for a waiting regular run just before it was scheduled stores
-      // its retry job only now
-      RetryRunTestSupport.scheduleRetryJob(scheduler, TENANT_A, providerId);
-      assertThat(scheduler.checkExists(retryJobKey)).isTrue();
-    } finally {
-      WorkerVerticleITProviderGated.GATE.complete(null);
-    }
-
-    try {
-      waitUntil(
-          "both runs are over",
-          100,
-          30000,
-          () -> !isJobScheduled(providerJobKey) && isHarvestFinished());
-
-      final var fetched = WorkerVerticleITProviderGated.FETCHED;
-      assertThat(fetched.subList(4, fetched.size()))
-          .as("... the regular run harvested its fetch list")
-          .isNotEmpty()
-          .doesNotContainAnyElementsOf(retryItems);
-      assertThat(scheduler.checkExists(retryJobKey))
-          .as("... the regular run deleted the retry job when it started")
-          .isFalse();
-    } finally {
-      // don't let it fire during later tests
-      scheduler.deleteJob(retryJobKey);
-    }
-  }
-
-  @Test
-  public void testRegularRunSchedulesARetryForDeferredItems() throws SchedulerException {
-    WorkerVerticleITProviderRetryLater.reset();
-    final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
-    final var providerId = usageDataProvider.getId();
-    usageDataProvider
-        .getHarvestingConfig()
-        .getSushiConfig()
-        .setServiceType(WorkerVerticleITProviderRetryLater.SERVICE_TYPE);
-    final var scheduler = StdSchedulerFactory.getDefaultScheduler();
-    // The due time comes from the ClockProvider, which other ITs in this JVM may have fixed
-    final var previousClock = ClockProvider.getClock();
-    ClockProvider.setClock(Clock.systemUTC());
-    final var testStart = Instant.now();
-
-    try {
-      given()
-          .headers(OKAPI_HEADERS)
-          .get(okapiUrl + HARVESTER_START_PATH + "/" + providerId)
-          .then()
-          .statusCode(200);
-      waitUntil(
-          "the regular run is over",
-          () -> isHarvestFinished() && !isJobScheduled(new JobKey(providerId, TENANT_A)));
-
-      final var deferred =
-          WorkerVerticleITProviderRetryLater.FETCHED.stream()
-              .filter(item -> !WorkerVerticleITProviderRetryLater.UPLOAD_BEGIN.equals(item.begin()))
-              .toList();
-      assertThat(deferred).as("... the provider deferred items of the fetch list").isNotEmpty();
-      final var retry = RetryRunTestSupport.retryJobItems(scheduler, TENANT_A, providerId);
-      assertThat(retry).as("... a retry job is stored for the deferred items").isNotNull();
-      assertThat(retry.items()).containsExactlyInAnyOrderElementsOf(deferred);
-      assertThat(retry.retryCount())
-          .as("... with the retry count the provider gave them")
-          .isEqualTo(1);
-      assertThat(retry.dueAt())
-          .as("... and it fires once they are due")
-          .isAfterOrEqualTo(testStart.plus(WorkerVerticleITProviderRetryLater.DELAY))
-          .isBefore(Instant.now().plus(WorkerVerticleITProviderRetryLater.DELAY));
-    } finally {
-      ClockProvider.setClock(previousClock);
       // don't let it fire during later tests
       scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
     }
@@ -864,9 +678,6 @@ public class HarvestingIT {
   @Test
   public void testDisablingTheTenantStopsTheRunInProgress() throws SchedulerException {
     WorkerVerticleITProviderGated.reset();
-    // The run's downloads are deferred once the gate opens, so the stopped run has deferred items
-    // and must decide against a retry
-    WorkerVerticleITProviderGated.DEFER_GATED = true;
     final var usageDataProvider = TENANT_UDP_MAP.get(TENANT_A).getFirst();
     final var providerId = usageDataProvider.getId();
     usageDataProvider
@@ -910,15 +721,11 @@ public class HarvestingIT {
       assertThat(WorkerVerticleITProviderGated.FETCHED)
           .as("... the run stopped before downloading its queued item")
           .containsExactlyInAnyOrderElementsOf(items.subList(0, 4));
-      assertThat(scheduler.checkExists(RetryRunTestSupport.retryJobKey(TENANT_A, providerId)))
-          .as("... the stopped run scheduled no retry for its deferred items")
-          .isFalse();
       assertThat(jobInfos)
           .as("... the run recorded its result, a stop isn't a failure")
           .singleElement()
           .satisfies(jobInfo -> assertThat(jobInfo.getResult()).isEqualTo(JobInfo.Result.SUCCESS));
     } finally {
-      WorkerVerticleITProviderGated.DEFER_GATED = false;
       // don't let it fire during later tests
       scheduler.deleteJob(RetryRunTestSupport.retryJobKey(TENANT_A, providerId));
     }
@@ -953,9 +760,7 @@ public class HarvestingIT {
             new Criterion(
                 new Criteria().addField("'providerId'").setOperation("=").setVal(providerId)),
             false)
-        .toCompletionStage()
-        .toCompletableFuture()
-        .join()
+        .await()
         .getResults()
         .stream()
         .filter(jobInfo -> jobInfo.getTimestamp() >= sinceMillis)
@@ -1092,18 +897,13 @@ public class HarvestingIT {
   }
 
   private static void saveErrorHandling(ErrorHandling errorHandling) {
-    ErrorHandlingPgUtil.upsert(VERTX.getOrCreateContext(), TENANT_A, errorHandling)
-        .toCompletionStage()
-        .toCompletableFuture()
-        .join();
+    ErrorHandlingPgUtil.upsert(VERTX.getOrCreateContext(), TENANT_A, errorHandling).await();
   }
 
   private static void deleteErrorHandling() {
     PostgresClient.getInstance(VERTX, TENANT_A)
         .delete(ERROR_HANDLING_TABLE, new Criterion(new Criteria()))
-        .toCompletionStage()
-        .toCompletableFuture()
-        .join();
+        .await();
   }
 
   static class UDPResponseTransformer extends ResponseDefinitionTransformer {

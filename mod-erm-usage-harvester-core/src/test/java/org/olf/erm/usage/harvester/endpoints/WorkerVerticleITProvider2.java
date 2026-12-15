@@ -1,83 +1,27 @@
 package org.olf.erm.usage.harvester.endpoints;
 
-import io.vertx.core.Future;
-import io.vertx.core.Vertx;
-import io.vertx.ext.web.client.WebClient;
-import java.time.YearMonth;
-import java.util.List;
-import org.folio.rest.jaxrs.model.CounterReport;
-import org.folio.rest.jaxrs.model.Report;
-import org.folio.rest.jaxrs.model.UsageDataProvider;
-import org.olf.erm.usage.harvester.DateUtil;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+/**
+ * Each fetch takes 200 ms. Fetching 2018 as a whole fails with an invalid report, and so does
+ * fetching 2018-03 alone.
+ */
+public class WorkerVerticleITProvider2 extends AbstractWorkerVerticleITHttpProvider {
 
-public class WorkerVerticleITProvider2 implements ServiceEndpointProvider {
+  public WorkerVerticleITProvider2() {
+    this("wvitp2", "Test Provider with errors");
+  }
 
-  @Override
-  public String getServiceType() {
-    return "wvitp2";
+  protected WorkerVerticleITProvider2(final String serviceType, final String serviceDescription) {
+    super(serviceType, serviceDescription, 200);
   }
 
   @Override
-  public String getServiceName() {
-    return "WorkerVerticleITProvider2";
-  }
-
-  @Override
-  public String getServiceDescription() {
-    return "Test Provider with errors";
-  }
-
-  @Override
-  public ServiceEndpoint create(Vertx vertx, UsageDataProvider provider) {
-    final WebClient client = WebClient.create(vertx);
-    return new ServiceEndpoint() {
-      private final Logger log = LoggerFactory.getLogger(WorkerVerticleITProvider2.class);
-
-      @Override
-      public Future<List<CounterReport>> fetchReport(
-          String report, String beginDate, String endDate) {
-        log.info("Fetching report {} {} {}", report, beginDate, endDate);
-
-        try {
-          Thread.sleep(200);
-        } catch (InterruptedException e) {
-          return Future.failedFuture(e);
-        }
-
-        return client
-            .getAbs(provider.getHarvestingConfig().getSushiConfig().getServiceUrl().concat("/"))
-            .addQueryParam("report", report)
-            .addQueryParam("begin", beginDate)
-            .addQueryParam("end", endDate)
-            .send()
-            .map(
-                resp -> {
-                  if (beginDate.equals("2018-01-01") && endDate.equals("2018-12-31")) {
-                    throw new InvalidReportException("Missing data for Month 2018-03");
-                  } else if (beginDate.equals("2018-03-01") && endDate.equals("2018-03-31")) {
-                    throw new InvalidReportException("No data for Month 2018-03");
-                  } else {
-                    List<YearMonth> months = DateUtil.getYearMonths(beginDate, endDate);
-                    return months.stream()
-                        .map(
-                            ym ->
-                                new CounterReport()
-                                    .withReportName(report)
-                                    .withReport(
-                                        new Report().withAdditionalProperty("month", ym.toString()))
-                                    .withRelease("4")
-                                    .withProviderId("providerId")
-                                    .withYearMonth(ym.toString()))
-                        .toList();
-                  }
-                });
+  protected FetchCheck newFetchCheck() {
+    return (beginDate, endDate) -> {
+      if (beginDate.equals("2018-01-01") && endDate.equals("2018-12-31")) {
+        throw new InvalidReportException("Missing data for Month 2018-03");
       }
-
-      @Override
-      public void close() {
-        client.close();
+      if (beginDate.equals("2018-03-01") && endDate.equals("2018-03-31")) {
+        throw new InvalidReportException("No data for Month 2018-03");
       }
     };
   }

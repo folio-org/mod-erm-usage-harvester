@@ -2,6 +2,9 @@ package org.olf.erm.usage.harvester.periodic;
 
 import static io.vertx.core.ThreadingModel.WORKER;
 import static java.util.Objects.requireNonNull;
+import static org.olf.erm.usage.harvester.periodic.AwaitFailuresUtil.jobFailure;
+import static org.olf.erm.usage.harvester.periodic.AwaitFailuresUtil.restoreInterrupt;
+import static org.olf.erm.usage.harvester.worker.WorkerVerticle.ErrorHandlingStrategyProvider;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.RunOptions;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.TenantServices;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.WorkerStoppedException;
@@ -11,12 +14,13 @@ import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import java.util.Optional;
-import java.util.concurrent.ExecutionException;
+import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.WebClientProvider;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
+import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingResolver;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle;
 import org.quartz.DisallowConcurrentExecution;
 import org.quartz.JobExecutionContext;
@@ -63,30 +67,28 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     }
 
     try {
-      harvest(scheduler, vertx, okapiUrl, tenantId, providerId);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new JobExecutionException(e);
-    } catch (ExecutionException | RuntimeException e) {
-      throw new JobExecutionException(e);
+      harvest(scheduler, vertxContext, vertx, okapiUrl, tenantId, providerId);
+    } catch (Exception e) {
+      // await() rethrows a future's cause as is, checked ones and InterruptedException included
+      throw jobFailure(e);
     }
   }
 
   /**
-   * Harvests one provider: fetches it, runs a {@link WorkerVerticle} and waits until the run is
-   * over. Blocks the calling (Quartz) thread. A retry run starts with the job's retry items instead
-   * of the provider's fetch list, a regular run first deletes the provider's waiting retry job.
-   * Items the run has deferred are scheduled for a retry once it is over, even if it failed; items
-   * deferred after a failure has aborted the run are dropped. Nothing is scheduled if the run was
-   * stopped.
+   * Harvests one provider: fetches it, resolves the error handling settings that apply to it, runs
+   * a {@link WorkerVerticle} and waits until the run is over. Blocks the calling (Quartz) thread. A
+   * retry run starts with the job's retry items instead of the provider's fetch list, a regular run
+   * first deletes the provider's waiting retry job. Items the run has deferred are scheduled for a
+   * retry once it is over, even if it failed; items deferred after a failure has aborted the run
+   * are dropped. Nothing is scheduled if the run was stopped.
    */
   private void harvest(
       final Scheduler scheduler,
+      final Context vertxContext,
       final Vertx vertx,
       final String okapiUrl,
       final String tenantId,
-      final String providerId)
-      throws InterruptedException, ExecutionException {
+      final String providerId) {
     // A regular run covers the items of a waiting retry job, so delete it
     if (isRegularRun()) {
       SchedulingUtil.deleteRetryJob(scheduler, tenantId, providerId);
@@ -97,37 +99,33 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     final var usageDataProvidersClient =
         new ExtUsageDataProvidersClientImpl(okapiUrl, tenantId, webClient);
     final UsageDataProvider usageDataProvider =
-        usageDataProvidersClient
-            .getActiveProviderById(providerId)
-            .toCompletionStage()
-            .toCompletableFuture()
-            .get();
+        usageDataProvidersClient.getActiveProviderById(providerId).await();
+    final ErrorHandling errorHandling =
+        ErrorHandlingResolver.resolve(
+            usageDataProvider, loadErrorHandling(vertxContext, tenantId).await());
 
     // Create the Verticle and deploy it
     final var jobState = new JobStateMachine(scheduler, tenantId, providerId, isRetryRun());
     final var workerVerticle =
         new WorkerVerticle(
-            new TenantServices(
-                tenantId,
-                counterReportsClient,
-                usageDataProvidersClient,
-                ctx -> ErrorHandlingPgUtil.get(ctx, tenantId)),
+            new TenantServices(tenantId, counterReportsClient, usageDataProvidersClient),
             usageDataProvider,
-            new RunOptions(getInitialItems(), INITIAL_CONCURRENCY, jobState::stopReason));
+            ErrorHandlingStrategyProvider.endpointOrDefault(
+                usageDataProvider, errorHandling.getCounterExceptionOptions()),
+            new RunOptions(
+                getInitialItems(),
+                errorHandling.getMaxFailedAttempts(),
+                INITIAL_CONCURRENCY,
+                jobState::stopReason));
     final Future<String> deployedWorkerVerticle =
         vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER));
 
     // Block this Quartz thread until the Verticle is deployed and then until the harvest run is
     // finished. A failed deployment has already been rolled back by Vert.x: nothing to undeploy.
-    final String deploymentId =
-        deployedWorkerVerticle.toCompletionStage().toCompletableFuture().get();
+    final String deploymentId = deployedWorkerVerticle.await();
     try {
-      workerVerticle.getFinished().toCompletionStage().toCompletableFuture().get();
-    } catch (ExecutionException e) {
-      if (!(e.getCause() instanceof WorkerStoppedException)) {
-        throw e;
-      }
-
+      workerVerticle.getFinished().await();
+    } catch (WorkerStoppedException e) {
       // Keep a note that the worker was stopped, so we don't schedule a retry: the tenant was
       // disabled, or a waiting regular run covers the deferred items
       jobState.markWorkerStopped();
@@ -144,20 +142,25 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     }
   }
 
+  /** Loads the tenant's stored error handling settings, package-scoped for testing */
+  Future<ErrorHandling> loadErrorHandling(final Context vertxContext, final String tenantId) {
+    return ErrorHandlingPgUtil.get(vertxContext, tenantId);
+  }
+
   /**
    * Undeploys the {@link WorkerVerticle}, which closes its service endpoint, and waits for it.
    * Never throws, so it doesn't hide why the run ended.
    */
   private static void undeploy(final Vertx vertx, final String deploymentId) {
     try {
-      vertx.undeploy(deploymentId).toCompletionStage().toCompletableFuture().get();
+      vertx.undeploy(deploymentId).await();
       LOGGER.info("Undeployed WorkerVerticle {}", deploymentId);
-    } catch (InterruptedException e) {
-      // The undeploy is under way, we just don't wait for it
-      LOGGER.warn("Interrupted while undeploying WorkerVerticle {}", deploymentId);
-      Thread.currentThread().interrupt();
-    } catch (ExecutionException e) {
-      LOGGER.error("Error during undeploying WorkerVerticle {}", deploymentId, e.getCause());
+    } catch (Exception e) {
+      if (restoreInterrupt(e)) {
+        LOGGER.warn("Interrupted while undeploying WorkerVerticle {}", deploymentId);
+      } else {
+        LOGGER.error("Error during undeploying WorkerVerticle {}", deploymentId, e);
+      }
     }
   }
 

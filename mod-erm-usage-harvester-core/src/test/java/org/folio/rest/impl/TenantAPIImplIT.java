@@ -220,9 +220,7 @@ public class TenantAPIImplIT {
         new TenantClient("http://localhost:" + port, tenant, null, webClient);
 
     TenantInit.exec(purgeTenantClient, ENABLE_ATTRS, TENANT_INIT_TIMEOUT)
-        .toCompletionStage()
-        .toCompletableFuture()
-        .get(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
+        .await(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
     postPeriodicConfig(tenant);
     assertJobExists(tenant, true);
 
@@ -243,9 +241,7 @@ public class TenantAPIImplIT {
     final var providerId = UUID.randomUUID().toString();
     final var providerJobKey = new JobKey(providerId, TENANT);
     TenantInit.exec(tenantClient, ENABLE_ATTRS, TENANT_INIT_TIMEOUT)
-        .toCompletionStage()
-        .toCompletableFuture()
-        .get(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
+        .await(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
     // With testing=true, PostDeployImpl doesn't register the listener that writes job infos
     final var jobInfoListener = new JobInfoSchedulerListener(vertx);
     scheduler.getListenerManager().addSchedulerListener(jobInfoListener);
@@ -260,9 +256,7 @@ public class TenantAPIImplIT {
           .until(() -> findJobInfos(providerId).size() == 1);
 
       TenantInit.exec(tenantClient, DISABLE_ATTRS, TENANT_INIT_TIMEOUT)
-          .toCompletionStage()
-          .toCompletableFuture()
-          .get(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
+          .await(2L * TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS);
 
       assertThat(scheduler.checkExists(providerJobKey)).isFalse();
       assertThat(findJobInfos(providerId))
@@ -282,9 +276,7 @@ public class TenantAPIImplIT {
             new Criterion(
                 new Criteria().addField("'providerId'").setOperation("=").setVal(providerId)),
             false)
-        .toCompletionStage()
-        .toCompletableFuture()
-        .get(TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS)
+        .await(TENANT_INIT_TIMEOUT, TimeUnit.MILLISECONDS)
         .getResults();
   }
 

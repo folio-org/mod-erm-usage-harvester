@@ -1,24 +1,36 @@
-package org.olf.erm.usage.harvester.endpoints;
+package org.olf.erm.usage.harvester.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.GiveUp;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.GiveUpSlowDown;
+import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryNow;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.Throttle;
 
+import java.time.Duration;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.folio.rest.jaxrs.model.ApiException;
 import org.folio.rest.jaxrs.model.HarvestingConfig;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
+import org.folio.rest.jaxrs.model.WaitOption;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.endpoints.CounterApiException;
+import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult;
+import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;
+import org.olf.erm.usage.harvester.endpoints.InvalidReportException;
+import org.olf.erm.usage.harvester.endpoints.ServiceEndpointException;
+import org.olf.erm.usage.harvester.endpoints.TooManyRequestsException;
+import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingDefaults;
 
 /** Tests {@link DefaultErrorHandlingStrategy}. */
 class DefaultErrorHandlingStrategyTest {
@@ -32,7 +44,9 @@ class DefaultErrorHandlingStrategyTest {
 
   private static final FetchItem FETCH_ITEM_DR = new FetchItem("DR", "2025-01-01", "2025-03-31");
 
-  private final ErrorHandlingStrategy strategy = ErrorHandlingStrategy.create(USAGE_DATA_PROVIDER);
+  private final ErrorHandlingStrategy strategy =
+      new DefaultErrorHandlingStrategy(
+          USAGE_DATA_PROVIDER, ErrorHandlingDefaults.counterExceptionOptions());
 
   @Test
   void testTooManyRequestsReturnsThrottleWhileRetriesRemain() {
@@ -434,6 +448,96 @@ class DefaultErrorHandlingStrategyTest {
                 .satisfies(cr -> assertThat(cr.getApiExceptions()).isNull()));
   }
 
+  @ParameterizedTest(name = "{0}, retry count {1}")
+  @MethodSource("retryLaterCounterApiExceptionsWithRetriesRemaining")
+  void testRetryLaterCodeReturnsRetryLaterWhileRetriesRemain(
+      CounterApiException e, int retryCount) {
+    final int code = e.codes().getFirst();
+
+    var result = strategy.handleDownloadError(FETCH_ITEM_TR, retryCount, e);
+
+    assertResult(
+        result,
+        RetryLater.class,
+        retryLater -> {
+          assertThat(retryLater.items()).containsExactly(FETCH_ITEM_TR);
+          assertThat(retryLater.retryCount()).isEqualTo(retryCount + 1);
+          assertThat(retryLater.delay()).isEqualTo(Duration.ofMinutes(30));
+          assertThat(retryLater.reason()).startsWith("COUNTER " + code + ": ");
+        });
+  }
+
+  @ParameterizedTest
+  @MethodSource("retryLaterCounterApiExceptions")
+  void testRetryLaterCodeReturnsGiveUpWhenRetriesExhausted(CounterApiException e) {
+    var result =
+        strategy.handleDownloadError(FETCH_ITEM_TR, DefaultErrorHandlingStrategy.MAX_RETRIES, e);
+
+    assertResult(
+        result,
+        GiveUp.class,
+        giveUp ->
+            assertThat(giveUp.reports())
+                .singleElement()
+                .satisfies(
+                    cr -> {
+                      assertThat(cr.getYearMonth()).isEqualTo("2025-01");
+                      assertThat(cr.getFailedReason()).isEqualTo(e.getMessage());
+                      assertThat(cr.getApiExceptions())
+                          .extracting(ApiException::getCode)
+                          .containsExactlyElementsOf(e.codes());
+                    }));
+  }
+
+  @Test
+  void testRetryLaterDefersAMultiMonthItemWhole() {
+    var result = strategy.handleDownloadError(FETCH_ITEM_DR, 0, header("[{\"Code\":1011}]"));
+
+    assertResult(
+        result,
+        RetryLater.class,
+        retryLater -> assertThat(retryLater.items()).containsExactly(FETCH_ITEM_DR));
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "[{\"Code\":1000,\"Message\":\"m\"},{\"Code\":1011,\"Message\":\"m\"}] | 10 | 1000",
+        "[{\"Code\":1011,\"Message\":\"m\"},{\"Code\":1000,\"Message\":\"m\"}] | 20 | 1011",
+        "[{\"Code\":3030,\"Message\":\"m\"},{\"Code\":1011,\"Message\":\"m\"}] | 20 | 1011",
+        "[{\"Message\":\"m\"},{\"Code\":1000,\"Message\":\"m\"}] | 10 | 1000",
+        "[{\"Code\":1010,\"Message\":\"m\"},{\"Code\":1011,\"Message\":\"m\"}] | 15 | 1010",
+        "[{\"Code\":3030,\"Message\":\"m\"},{\"Code\":1010,\"Message\":\"m\"}] | 15 | 1010"
+      })
+  void testRetryLaterWaitsForTheFirstRetryLaterCodeReceived(
+      String exceptionsJson, int expectedWaitMinutes, int expectedCode) {
+    final var options =
+        ErrorHandlingDefaults.counterExceptionOptions()
+            .withCode1000(new WaitOption().withWaitMinutes(10))
+            .withCode1010(new WaitOption().withWaitMinutes(15))
+            .withCode1011(new WaitOption().withWaitMinutes(20));
+    final var strategyWithOptions = new DefaultErrorHandlingStrategy(USAGE_DATA_PROVIDER, options);
+
+    var result = strategyWithOptions.handleDownloadError(FETCH_ITEM_TR, 0, header(exceptionsJson));
+
+    assertResult(
+        result,
+        RetryLater.class,
+        retryLater -> {
+          assertThat(retryLater.delay()).isEqualTo(Duration.ofMinutes(expectedWaitMinutes));
+          assertThat(retryLater.reason()).isEqualTo("COUNTER " + expectedCode + ": m");
+        });
+  }
+
+  @Test
+  void testTooManyRequestsTakesPrecedenceOverRetryLaterCodes() {
+    var result =
+        strategy.handleDownloadError(FETCH_ITEM_TR, 0, header("[{\"Code\":1011},{\"Code\":1020}]"));
+
+    assertThat(result).isInstanceOf(Throttle.class);
+  }
+
   private static <T extends ErrorHandlingResult> void assertResult(
       final ErrorHandlingResult result, final Class<T> clazz, final Consumer<T> requirements) {
     assertThat(result).isInstanceOfSatisfying(clazz, requirements);
@@ -455,6 +559,27 @@ class DefaultErrorHandlingStrategyTest {
             named(
                 "in bare body with error status",
                 bare(401, "{\"Code\":2010,\"Message\":\"Requestor is Not Authorized\"}"))));
+  }
+
+  private static Stream<Arguments> retryLaterCounterApiExceptions() {
+    return Stream.of(1000, 1010, 1011)
+        .flatMap(
+            code -> {
+              var body = "{\"Code\":" + code + ",\"Message\":\"Try again later\"}";
+              return Stream.of(
+                  arguments(named(code + " in report header", header("[" + body + "]"))),
+                  arguments(named(code + " in bare body with 2xx", bare(200, body))),
+                  arguments(named(code + " in bare body with error status", bare(503, body))));
+            });
+  }
+
+  /** Each retry-later exception with each retry count that still allows a retry */
+  private static Stream<Arguments> retryLaterCounterApiExceptionsWithRetriesRemaining() {
+    return retryLaterCounterApiExceptions()
+        .flatMap(
+            exception ->
+                IntStream.range(0, DefaultErrorHandlingStrategy.MAX_RETRIES)
+                    .mapToObj(retryCount -> arguments(exception.get()[0], retryCount)));
   }
 
   private static Stream<Arguments> tooManyRequestsCounterApiExceptions() {

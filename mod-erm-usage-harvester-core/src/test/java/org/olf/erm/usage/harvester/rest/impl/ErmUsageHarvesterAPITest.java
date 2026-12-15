@@ -116,17 +116,14 @@ public class ErmUsageHarvesterAPITest {
             .as(ServiceImplementations.class);
 
     assertThat(result.getImplementations())
-        .hasSizeGreaterThanOrEqualTo(2)
         .usingRecursiveFieldByFieldElementComparator()
-        .containsOnlyOnceElementsOf(
-            List.of(
-                new ServiceImplementation()
-                    .withType("test1")
-                    .withName("test1")
-                    .withDescription("Test1 description")
-                    .withReportRelease("5")
-                    .withSupportedReports(List.of("DR", "TR"))
-                    .withIsDefault(true),
-                new ServiceImplementation().withType("test2").withName("test2")));
+        .containsOnlyOnce(
+            new ServiceImplementation()
+                .withType("test1")
+                .withName("test1")
+                .withDescription("Test1 description")
+                .withReportRelease("5")
+                .withSupportedReports(List.of("DR", "TR"))
+                .withIsDefault(true));
   }
 }

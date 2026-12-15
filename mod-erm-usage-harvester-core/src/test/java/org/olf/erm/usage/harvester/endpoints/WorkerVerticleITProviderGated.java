@@ -4,6 +4,7 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.folio.rest.jaxrs.model.CounterReport;
@@ -66,12 +67,14 @@ public class WorkerVerticleITProviderGated implements ServiceEndpointProvider {
       }
 
       @Override
-      public ErrorHandlingStrategy getErrorHandlingStrategy(UsageDataProvider usageDataProvider) {
+      public Optional<ErrorHandlingStrategy> getErrorHandlingStrategy(
+          UsageDataProvider usageDataProvider) {
         if (!DEFER_GATED) {
-          return ServiceEndpoint.super.getErrorHandlingStrategy(usageDataProvider);
+          return Optional.empty();
         }
-        return (item, retryCount, t) ->
-            new RetryLater(List.of(item), retryCount + 1, Duration.ofMinutes(30), "Not ready");
+        return Optional.of(
+            (item, retryCount, t) ->
+                new RetryLater(List.of(item), retryCount + 1, Duration.ofMinutes(30), "Not ready"));
       }
 
       @Override

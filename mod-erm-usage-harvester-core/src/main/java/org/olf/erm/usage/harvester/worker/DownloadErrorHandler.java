@@ -74,7 +74,8 @@ interface DownloadErrorHandler {
 
       return switch (errorHandlingResult) {
         case Throttle(var items, var retryCount) -> handleThrottle(items, retryCount, queueItem);
-        case RetryNow(var items) -> handleRetryNow(items, 0, queueItem);
+        // Do not reset retry count for 'retry now' items. Might change with UIEUS-431
+        case RetryNow(var items) -> handleRetryNow(items, queueItem.retryCount(), queueItem);
         case GiveUpSlowDown(var reports) -> handleGiveUpSlowDown(reports, queueItem);
         case GiveUp(var reports) -> handleGiveUp(reports, queueItem);
         case RetryLater(var items, var retryCount, var delay, var reason) ->

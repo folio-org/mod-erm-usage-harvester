@@ -1,11 +1,11 @@
 package org.olf.erm.usage.harvester.periodic;
 
 import static io.vertx.core.Future.succeededFuture;
+import static org.olf.erm.usage.harvester.periodic.AwaitFailuresUtil.jobFailure;
 
 import io.vertx.core.Context;
 import io.vertx.core.Future;
 import java.util.Date;
-import java.util.concurrent.ExecutionException;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.SchedulerException;
@@ -50,16 +50,14 @@ public class HarvestTenantPeriodicJob extends AbstractHarvestJob {
                       getTenantId(),
                       t.getMessage()))
           .transform(ar -> succeededFuture())
-          .toCompletionStage()
-          .toCompletableFuture()
-          .get();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new JobExecutionException(e);
-    } catch (ExecutionException e) {
-      throw new JobExecutionException(
+          .await();
+    } catch (Exception e) {
+      // await() rethrows the cause as is, InterruptedException included; the future itself
+      // always succeeds
+      throw jobFailure(
           String.format(
-              "Tenant: %s, error updating lastTriggeredAt: %s", getTenantId(), e.getMessage()));
+              "Tenant: %s, error updating lastTriggeredAt: %s", getTenantId(), e.getMessage()),
+          e);
     }
 
     try {

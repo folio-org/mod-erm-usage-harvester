@@ -12,7 +12,7 @@ import org.olf.erm.usage.harvester.FetchItem;
 /**
  * Records the lifecycle of the endpoints it creates: how many were created, in which deployment
  * (the deployment ID of the Vert.x context {@code create()} ran on), with which Vert.x instance,
- * how many were closed, and which items were fetched.
+ * the endpoints themselves, how many were closed, and which items were fetched.
  */
 public class WorkerVerticleITProviderLifecycle implements ServiceEndpointProvider {
 
@@ -20,6 +20,7 @@ public class WorkerVerticleITProviderLifecycle implements ServiceEndpointProvide
   public static final AtomicInteger CREATED = new AtomicInteger();
   public static final List<String> CREATED_IN_DEPLOYMENTS = new CopyOnWriteArrayList<>();
   public static final List<Vertx> CREATED_WITH_VERTX = new CopyOnWriteArrayList<>();
+  public static final List<ServiceEndpoint> CREATED_ENDPOINTS = new CopyOnWriteArrayList<>();
   public static final AtomicInteger CLOSED = new AtomicInteger();
   public static final List<FetchItem> FETCHED = new CopyOnWriteArrayList<>();
 
@@ -27,6 +28,7 @@ public class WorkerVerticleITProviderLifecycle implements ServiceEndpointProvide
     CREATED.set(0);
     CREATED_IN_DEPLOYMENTS.clear();
     CREATED_WITH_VERTX.clear();
+    CREATED_ENDPOINTS.clear();
     CLOSED.set(0);
     FETCHED.clear();
   }
@@ -57,18 +59,21 @@ public class WorkerVerticleITProviderLifecycle implements ServiceEndpointProvide
       CREATED_WITH_VERTX.add(vertx);
     }
 
-    return new ServiceEndpoint() {
-      @Override
-      public Future<List<CounterReport>> fetchReport(
-          String report, String beginDate, String endDate) {
-        FETCHED.add(new FetchItem(report, beginDate, endDate));
-        return Future.succeededFuture(List.of());
-      }
+    final var endpoint =
+        new ServiceEndpoint() {
+          @Override
+          public Future<List<CounterReport>> fetchReport(
+              String report, String beginDate, String endDate) {
+            FETCHED.add(new FetchItem(report, beginDate, endDate));
+            return Future.succeededFuture(List.of());
+          }
 
-      @Override
-      public void close() {
-        CLOSED.incrementAndGet();
-      }
-    };
+          @Override
+          public void close() {
+            CLOSED.incrementAndGet();
+          }
+        };
+    CREATED_ENDPOINTS.add(endpoint);
+    return endpoint;
   }
 }

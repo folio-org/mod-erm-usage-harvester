@@ -6,6 +6,7 @@ import static org.folio.rest.jaxrs.model.JobInfo.Result.SUCCESS;
 import static org.folio.rest.jaxrs.model.JobInfo.Type.PERIODIC;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_JOB_ID;
 import static org.olf.erm.usage.harvester.periodic.AbstractHarvestJob.DATAKEY_TIMESTAMP;
+import static org.olf.erm.usage.harvester.periodic.AwaitFailuresUtil.restoreInterrupt;
 import static org.olf.erm.usage.harvester.periodic.JobInfoUtil.createJobInfo;
 import static org.olf.erm.usage.harvester.periodic.JobInfoUtil.hasOwnJobInfo;
 
@@ -13,7 +14,6 @@ import io.vertx.core.Vertx;
 import java.time.Instant;
 import java.util.Date;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
 import org.folio.rest.jaxrs.model.JobInfo;
 import org.quartz.JobDetail;
 import org.quartz.JobExecutionContext;
@@ -83,13 +83,10 @@ public class JobInfoJobListener extends JobListenerSupport {
     try {
       JobInfoUtil.upsertJobInfo(vertx, jobInfo, tenant)
           .onFailure(t -> log.warn("Error saving JobInfo", t))
-          .toCompletionStage()
-          .toCompletableFuture()
-          .get();
-    } catch (InterruptedException e) {
-      log.warn(e.getMessage(), e);
-      Thread.currentThread().interrupt();
-    } catch (ExecutionException e) {
+          .await();
+    } catch (Exception e) {
+      // await() rethrows the cause as is, InterruptedException included
+      restoreInterrupt(e);
       log.warn(e.getMessage(), e);
     }
   }
