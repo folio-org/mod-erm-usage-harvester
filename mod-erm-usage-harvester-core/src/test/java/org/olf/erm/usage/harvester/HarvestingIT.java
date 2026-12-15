@@ -953,9 +953,7 @@ public class HarvestingIT {
             new Criterion(
                 new Criteria().addField("'providerId'").setOperation("=").setVal(providerId)),
             false)
-        .toCompletionStage()
-        .toCompletableFuture()
-        .join()
+        .await()
         .getResults()
         .stream()
         .filter(jobInfo -> jobInfo.getTimestamp() >= sinceMillis)
@@ -1092,18 +1090,13 @@ public class HarvestingIT {
   }
 
   private static void saveErrorHandling(ErrorHandling errorHandling) {
-    ErrorHandlingPgUtil.upsert(VERTX.getOrCreateContext(), TENANT_A, errorHandling)
-        .toCompletionStage()
-        .toCompletableFuture()
-        .join();
+    ErrorHandlingPgUtil.upsert(VERTX.getOrCreateContext(), TENANT_A, errorHandling).await();
   }
 
   private static void deleteErrorHandling() {
     PostgresClient.getInstance(VERTX, TENANT_A)
         .delete(ERROR_HANDLING_TABLE, new Criterion(new Criteria()))
-        .toCompletionStage()
-        .toCompletableFuture()
-        .join();
+        .await();
   }
 
   static class UDPResponseTransformer extends ResponseDefinitionTransformer {

@@ -1,11 +1,11 @@
 package org.olf.erm.usage.harvester.periodic;
 
+import static org.olf.erm.usage.harvester.periodic.AwaitFailuresUtil.jobFailure;
+
 import io.vertx.core.Context;
+import io.vertx.core.Future;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.stream.Collectors;
 import org.folio.rest.jaxrs.model.UsageDataProviders;
 import org.olf.erm.usage.harvester.WebClientProvider;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
@@ -24,7 +24,7 @@ public class HarvestTenantJob extends AbstractHarvestJob {
       throw new JobExecutionException(e);
     }
 
-    CompletableFuture<List<String>> complete =
+    final Future<List<String>> unscheduledProviderIds =
         new ExtUsageDataProvidersClientImpl(
                 vertxContext.config().getString("okapiUrl"),
                 getTenantId(),
@@ -45,16 +45,12 @@ public class HarvestTenantJob extends AbstractHarvestJob {
                               return null;
                             })
                         .filter(Objects::nonNull)
-                        .collect(Collectors.toList()))
-            .toCompletionStage()
-            .toCompletableFuture();
+                        .toList());
     try {
-      context.setResult(complete.get());
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new JobExecutionException(e);
-    } catch (ExecutionException e) {
-      throw new JobExecutionException(e);
+      context.setResult(unscheduledProviderIds.await());
+    } catch (Exception e) {
+      // await() rethrows the cause as is, checked ones and InterruptedException included
+      throw jobFailure(e);
     }
   }
 }

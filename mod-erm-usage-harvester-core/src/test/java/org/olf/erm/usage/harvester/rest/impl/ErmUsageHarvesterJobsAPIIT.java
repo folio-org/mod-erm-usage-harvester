@@ -39,7 +39,6 @@ import java.time.LocalDateTime;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.folio.okapi.common.XOkapiHeaders;
@@ -127,13 +126,11 @@ public class ErmUsageHarvesterJobsAPIIT {
         .saveBatch(TABLE_NAME_JOBS, jobInfos.getJobInfos());
   }
 
-  private static void resetCombinedJobData() throws ExecutionException, InterruptedException {
+  private static void resetCombinedJobData() {
     clearDb()
         .compose(rs -> populateDb(expectedJobInfos))
         .compose(rs -> populateDb(expectedStaleJobInfos))
-        .toCompletionStage()
-        .toCompletableFuture()
-        .get();
+        .await();
   }
 
   private static Future<RowSet<Row>> clearDb() {
@@ -201,14 +198,10 @@ public class ErmUsageHarvesterJobsAPIIT {
   }
 
   @Test
-  public void testPurgeStaleJobs() throws ExecutionException, InterruptedException {
+  public void testPurgeStaleJobs() {
     try {
       // set up test data
-      clearDb()
-          .compose(rs -> populateDb(expectedStaleJobInfos))
-          .toCompletionStage()
-          .toCompletableFuture()
-          .get();
+      clearDb().compose(rs -> populateDb(expectedStaleJobInfos)).await();
       assertThat(new GetJobsRequest().send())
           .usingRecursiveComparison()
           .isEqualTo(expectedStaleJobInfos);
@@ -247,16 +240,12 @@ public class ErmUsageHarvesterJobsAPIIT {
               });
 
     } finally {
-      clearDb()
-          .compose(rs -> populateDb(expectedJobInfos))
-          .toCompletionStage()
-          .toCompletableFuture()
-          .get();
+      clearDb().compose(rs -> populateDb(expectedJobInfos)).await();
     }
   }
 
   @Test
-  public void testPurgeFinishedJobs() throws ExecutionException, InterruptedException {
+  public void testPurgeFinishedJobs() {
     try {
       assertThat(new GetJobsRequest().send()).satisfies(hasResultSizes(10, 18));
 
@@ -280,11 +269,7 @@ public class ErmUsageHarvesterJobsAPIIT {
       assertThat(new GetJobsRequest().send())
           .satisfies(hasResultSizes(1, 1), containsIds("42ddd915-a046-4613-8272-e25b0edf36a1"));
     } finally {
-      clearDb()
-          .compose(rs -> populateDb(expectedJobInfos))
-          .toCompletionStage()
-          .toCompletableFuture()
-          .get();
+      clearDb().compose(rs -> populateDb(expectedJobInfos)).await();
     }
   }
 
@@ -300,7 +285,7 @@ public class ErmUsageHarvesterJobsAPIIT {
   }
 
   @Test
-  public void testCleanup() throws ExecutionException, InterruptedException {
+  public void testCleanup() {
     // Use combined dataset: sample-jobs (18 jobs) + sample-jobs-stale (7 jobs) = 25 jobs.
     // sample-jobs-stale includes 3 unfinished non-periodic jobs (stale candidates).
     // Clock is set so stale jobs are older than 60 minutes and all timestamps fall within the
@@ -361,11 +346,7 @@ public class ErmUsageHarvesterJobsAPIIT {
               containsIds(
                   "42ddd915-a046-4613-8272-e25b0edf36a1", "96d680a7-10f2-4df5-95c9-b87937cd13b6"));
     } finally {
-      clearDb()
-          .compose(rs -> populateDb(expectedJobInfos))
-          .toCompletionStage()
-          .toCompletableFuture()
-          .get();
+      clearDb().compose(rs -> populateDb(expectedJobInfos)).await();
     }
   }
 

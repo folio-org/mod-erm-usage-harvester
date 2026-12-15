@@ -72,10 +72,7 @@ public class PostgresContainerRule implements TestRule {
         // classes' stopPostgresTester() when this class gets initialized early
         PostgresClient.setPostgresTester(new PostgresTesterContainer());
         try {
-          createSchemas(Future.succeededFuture(), new ArrayList<>(tenants))
-              .toCompletionStage()
-              .toCompletableFuture()
-              .get();
+          createSchemas(Future.succeededFuture(), new ArrayList<>(tenants)).await();
           base.evaluate();
         } finally {
           PostgresClient.stopPostgresTester();
