@@ -7,17 +7,23 @@ import static org.olf.erm.usage.harvester.DateUtil.getYearMonthFromString;
 import static org.olf.erm.usage.harvester.ExceptionUtil.getMessageOrToString;
 import static org.olf.erm.usage.harvester.endpoints.CounterApiException.CounterException;
 import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingConstants.MAX_ERROR_BODY_LENGTH;
+import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.GiveUp;
+import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryLater;
+import static org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult.RetryNow;
 import static org.olf.erm.usage.harvester.endpoints.ServiceEndpoint.createCounterReport;
 import static org.olf.erm.usage.harvester.endpoints.TooManyRequestsException.TOO_MANY_REQUEST_ERROR_CODE;
 import static org.olf.erm.usage.harvester.endpoints.TooManyRequestsException.TOO_MANY_REQUEST_STR;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import org.folio.rest.jaxrs.model.ApiException;
 import org.folio.rest.jaxrs.model.CounterExceptionOptions;
 import org.folio.rest.jaxrs.model.CounterReport;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
+import org.folio.rest.jaxrs.model.WaitOption;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.endpoints.CounterApiException;
 import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult;
@@ -35,11 +41,13 @@ final class DefaultErrorHandlingStrategy implements ErrorHandlingStrategy {
   /** TODO (UIEUS-431): Replace with a more general retry limit */
   private static final int RETRY_COUNT_TOO_MANY_REQUESTS = 2;
 
+  /** How often an item deferred is retried before the harvester gives up on it */
+  static final int MAX_RETRIES = 3;
+
   private final UsageDataProvider usageDataProvider;
 
-  /** TODO (UIEUS-430, UIEUS-389, UIEUS-371): Use the wait options for 1000, 1010 and 1011 */
-  @SuppressWarnings({"unused", "FieldCanBeLocal"})
-  private final CounterExceptionOptions options;
+  /** The wait before a retry, per COUNTER exception code that defers an item */
+  private final Map<Integer, WaitOption> retryLaterWaits;
 
   /**
    * @param usageDataProvider the provider failed reports are created for
@@ -49,7 +57,11 @@ final class DefaultErrorHandlingStrategy implements ErrorHandlingStrategy {
   DefaultErrorHandlingStrategy(
       UsageDataProvider usageDataProvider, CounterExceptionOptions options) {
     this.usageDataProvider = requireNonNull(usageDataProvider);
-    this.options = requireNonNull(options);
+    this.retryLaterWaits =
+        Map.of(
+            1000, requireNonNull(options.getCode1000(), "code1000 must be set"),
+            1010, requireNonNull(options.getCode1010(), "code1010 must be set"),
+            1011, requireNonNull(options.getCode1011(), "code1011 must be set"));
   }
 
   /** Dispatches the error to the matching handler by its type. */
@@ -72,19 +84,25 @@ final class DefaultErrorHandlingStrategy implements ErrorHandlingStrategy {
     final var expanded = fetchItem.expand();
     if (expanded.size() <= 1) {
       final var reports = createFailedReports(expanded, t, usageDataProvider);
-      return new ErrorHandlingResult.GiveUp(reports);
+      return new GiveUp(reports);
     }
 
-    return new ErrorHandlingResult.RetryNow(expanded);
+    return new RetryNow(expanded);
   }
 
   /**
-   * Handles a {@link CounterApiException} the same way in every delivery situation. For now the
-   * exception codes only matter for the throttle check ({@link
-   * #isTooManyRequests(CounterApiException)}); otherwise it is handled like an invalid report.
+   * Handles a {@link CounterApiException} the same way in every delivery situation:
    *
-   * <p>In the future, this is the extension point for more targeted handling based on the exception
-   * codes, see UIEUS-430, UIEUS-389, UIEUS-371, UIEUS-431 and UIEUS-499.
+   * <ol>
+   *   <li>Too many requests (429/1020) throttles ({@link #isTooManyRequests(CounterApiException)}).
+   *   <li>1000 (Service Not Available), 1010 (Service Busy) and 1011 (Report Queued for Processing)
+   *       defer the whole item for the wait of the first of these codes received (their order
+   *       encodes importance), up to {@link #MAX_RETRIES} times; then it gives up.
+   *   <li>Anything else is handled like an invalid report.
+   * </ol>
+   *
+   * <p>More targeted handling based on the exception codes is still open, see UIEUS-431 and
+   * UIEUS-499.
    */
   private ErrorHandlingResult handleCounterApiException(
       final FetchItem fetchItem, final int retryCount, final CounterApiException e) {
@@ -92,7 +110,11 @@ final class DefaultErrorHandlingStrategy implements ErrorHandlingStrategy {
       return handleTooManyRequests(fetchItem, retryCount, e);
     }
 
-    return handleInvalidReport(fetchItem, e);
+    return firstRetryLaterException(e)
+        // 'RetryLater' (or 'GiveUp' once the retries are used up) if a code defers the item
+        .map(exception -> handleRetryLater(fetchItem, retryCount, exception, e))
+        // handled like an invalid report otherwise
+        .orElseGet(() -> handleInvalidReport(fetchItem, e));
   }
 
   /** TODO (UIEUS-431): Remove this */
@@ -115,6 +137,35 @@ final class DefaultErrorHandlingStrategy implements ErrorHandlingStrategy {
 
     final var reports = createFailedReports(fetchItem, t, usageDataProvider);
     return new ErrorHandlingResult.GiveUpSlowDown(reports);
+  }
+
+  /**
+   * @return the first received exception whose code defers an item, in the provider's order, or
+   *     empty if there is none
+   */
+  private Optional<CounterException> firstRetryLaterException(final CounterApiException e) {
+    return e.exceptions().stream()
+        .filter(x -> x.code() != null && retryLaterWaits.containsKey(x.code()))
+        .findFirst();
+  }
+
+  /**
+   * Defers the whole item for the wait of {@code exception}'s code while retries remain, otherwise
+   * gives up on it.
+   */
+  private ErrorHandlingResult handleRetryLater(
+      final FetchItem fetchItem,
+      final int retryCount,
+      final CounterException exception,
+      final CounterApiException e) {
+    if (retryCount >= MAX_RETRIES) {
+      final var reports = createFailedReports(fetchItem, e, usageDataProvider);
+      return new GiveUp(reports);
+    }
+
+    final var wait = Duration.ofMinutes(retryLaterWaits.get(exception.code()).getWaitMinutes());
+    final var reason = "COUNTER " + exception.code() + ": " + exception.message();
+    return new RetryLater(List.of(fetchItem), retryCount + 1, wait, reason);
   }
 
   private ErrorHandlingResult handleUnknownError(final FetchItem fetchItem, final Throwable t) {

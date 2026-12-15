@@ -179,6 +179,19 @@ class DownloadErrorHandlerTest {
   }
 
   @Test
+  void testInvalidReportHandlerKeepsTheRetryCountOfTheExpandedItem() {
+    handler.handleException(
+        new InvalidReportException("Invalid report"), QueueItem.of(FETCH_ITEM_DR, 2));
+
+    assertThat(controller.queueItems)
+        .as("... the expanded months keep the retry count of the item they came from")
+        .containsExactly(
+            QueueItem.of(new FetchItem("DR", "2025-01-01", "2025-01-31"), 2),
+            QueueItem.of(new FetchItem("DR", "2025-02-01", "2025-02-28"), 2),
+            QueueItem.of(new FetchItem("DR", "2025-03-01", "2025-03-31"), 2));
+  }
+
+  @Test
   void testTooManyRequestsWithoutMessageUsesToStringAsFailedReason() {
     final var exception = new TooManyRequestsException();
     final var result = handler.handleException(exception, QueueItem.of(FETCH_ITEM_TR, 2));

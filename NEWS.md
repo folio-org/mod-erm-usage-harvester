@@ -22,6 +22,7 @@
 * [MODEUSHARV-200](https://folio-org.atlassian.net/browse/MODEUSHARV-200) Add the `RetryLater` error handling result to the SPI: items can be deferred to a later run
 * [MODEUSHARV-207](https://folio-org.atlassian.net/browse/MODEUSHARV-207) Harvest runs with an invalid SUSHI configuration end with an error naming the invalid setting
 * [MODEUSHARV-202](https://folio-org.atlassian.net/browse/MODEUSHARV-202) Schedule a separate retry run for items a harvest run has deferred
+* [MODEUSHARV-212](https://folio-org.atlassian.net/browse/MODEUSHARV-212) Retry reports later when the provider responds with COUNTER exception 1000, 1010 or 1011
 
 # 5.2.0
 * [MODEUSHARV-126](https://folio-org.atlassian.net/browse/MODEUSHARV-126) Migrate settings from `mod-configuration` to `mod-settings`
