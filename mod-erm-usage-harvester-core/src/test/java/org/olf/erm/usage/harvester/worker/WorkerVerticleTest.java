@@ -3,7 +3,7 @@ package org.olf.erm.usage.harvester.worker;
 import static io.vertx.core.ThreadingModel.WORKER;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.olf.erm.usage.harvester.worker.WorkerVerticle.ErrorHandlingLoader;
+import static org.olf.erm.usage.harvester.worker.WorkerVerticle.ErrorHandlingStrategyProvider;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.RunOptions;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.TenantServices;
 
@@ -19,9 +19,9 @@ import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.folio.rest.jaxrs.model.CounterReport;
-import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.HarvestingConfig;
 import org.folio.rest.jaxrs.model.SushiConfig;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
@@ -33,6 +33,7 @@ import org.olf.erm.usage.harvester.ClockProvider;
 import org.olf.erm.usage.harvester.FetchItem;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClient;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClient;
+import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderAbort;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderLifecycle;
 import org.olf.erm.usage.harvester.endpoints.WorkerVerticleITProviderRetryLater;
@@ -43,12 +44,13 @@ class WorkerVerticleTest {
 
   private static final String START_FAILURE = "start failed after endpoint creation";
   private static final String FETCH_LIST_FAILURE = "fetch list failed";
-  private static final String ERROR_HANDLING_FAILURE = "error handling failed";
   private static final int MAX_FAILED_ATTEMPTS = 7;
   private static final Instant DUE_AT = Instant.parse("2025-02-01T10:30:00Z");
 
   private Vertx vertx;
   private UsageDataProvider usageDataProvider;
+  // the endpoints the verticle asked the strategy provider for a strategy with
+  private final List<ServiceEndpoint> strategyRequests = new CopyOnWriteArrayList<>();
 
   @BeforeEach
   void setUp() {
@@ -80,14 +82,10 @@ class WorkerVerticleTest {
         new CounterReportsClientStub(Future.succeededFuture(List.of()));
     final var workerVerticle =
         new WorkerVerticle(
-            tenant(
-                counterReportsClient,
-                usageDataProvidersClient,
-                loadErrorHandling(
-                    Future.succeededFuture(
-                        new ErrorHandling().withMaxFailedAttempts(MAX_FAILED_ATTEMPTS)))),
+            tenant(counterReportsClient, usageDataProvidersClient),
             usageDataProvider,
-            regularRun());
+            strategyProvider(),
+            regularRun(MAX_FAILED_ATTEMPTS));
 
     final var run = runToEnd(workerVerticle);
     run.finished().await();
@@ -114,9 +112,9 @@ class WorkerVerticleTest {
         new WorkerVerticle(
             tenant(
                 new CounterReportsClientStub(Future.succeededFuture(List.of())),
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+                new UsageDataProvidersClientStub(false)),
             usageDataProvider,
+            strategyProvider(),
             regularRun());
 
     final String deploymentId = deploy(workerVerticle).await();
@@ -144,55 +142,15 @@ class WorkerVerticleTest {
             tenant(
                 new CounterReportsClientStub(
                     Future.failedFuture(new IllegalStateException(FETCH_LIST_FAILURE))),
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+                new UsageDataProvidersClientStub(false)),
             usageDataProvider,
+            strategyProvider(),
             regularRun());
 
     assertThatThrownBy(runToEnd(workerVerticle).finished()::await).hasMessage(FETCH_LIST_FAILURE);
 
     assertThat(WorkerVerticleITProviderLifecycle.CREATED.get()).isEqualTo(1);
     assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
-  }
-
-  @Test
-  void testRunAbortedIfErrorHandlingCannotBeLoaded() {
-    final var counterReportsClient =
-        new CounterReportsClientStub(Future.succeededFuture(List.of()));
-    final var workerVerticle =
-        new WorkerVerticle(
-            tenant(
-                counterReportsClient,
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(
-                    Future.failedFuture(new IllegalStateException(ERROR_HANDLING_FAILURE)))),
-            usageDataProvider,
-            regularRun());
-
-    assertThatThrownBy(runToEnd(workerVerticle).finished()::await)
-        .hasMessage(ERROR_HANDLING_FAILURE);
-
-    assertThat(counterReportsClient.fetchListRequests.get()).isZero();
-    assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
-  }
-
-  @Test
-  void testMaxFailedAttemptsDefaultIfOptionIsNotSet() {
-    final var counterReportsClient =
-        new CounterReportsClientStub(Future.succeededFuture(List.of()));
-    final var workerVerticle =
-        new WorkerVerticle(
-            tenant(
-                counterReportsClient,
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
-            usageDataProvider,
-            regularRun());
-
-    runToEnd(workerVerticle).finished().await();
-
-    assertThat(counterReportsClient.requestedMaxFailedAttempts.get())
-        .isEqualTo(ErrorHandlingDefaults.MAX_FAILED_ATTEMPTS);
   }
 
   @Test
@@ -210,12 +168,14 @@ class WorkerVerticleTest {
                     new FetchItem("TR", "2025-02-01", "2025-02-28"))));
     final var workerVerticle =
         new WorkerVerticle(
-            tenant(
-                counterReportsClient,
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+            tenant(counterReportsClient, new UsageDataProvidersClientStub(false)),
             usageDataProvider,
-            new RunOptions(FetchItemBatch.EMPTY, 2, Optional::empty));
+            strategyProvider(),
+            new RunOptions(
+                FetchItemBatch.EMPTY,
+                ErrorHandlingDefaults.MAX_FAILED_ATTEMPTS,
+                2,
+                Optional::empty));
 
     assertThatThrownBy(runToEnd(workerVerticle).finished()::await)
         .hasMessage("Stopping after 5 failed uploads in a row");
@@ -238,18 +198,16 @@ class WorkerVerticleTest {
     final var counterReportsClient =
         new CounterReportsClientStub(
             Future.succeededFuture(List.of(new FetchItem("PR", "2024-01-01", "2024-01-31"))));
-    final var errorHandlingLoads = new AtomicInteger();
     final var workerVerticle =
         new WorkerVerticle(
-            tenant(
-                counterReportsClient,
-                usageDataProvidersClient,
-                context -> {
-                  errorHandlingLoads.incrementAndGet();
-                  return Future.succeededFuture(new ErrorHandling());
-                }),
+            tenant(counterReportsClient, usageDataProvidersClient),
             usageDataProvider,
-            new RunOptions(new FetchItemBatch(initialItems, 2, DUE_AT), 1, Optional::empty));
+            strategyProvider(),
+            new RunOptions(
+                new FetchItemBatch(initialItems, 2, DUE_AT),
+                ErrorHandlingDefaults.MAX_FAILED_ATTEMPTS,
+                1,
+                Optional::empty));
 
     runToEnd(workerVerticle).finished().await();
 
@@ -259,9 +217,10 @@ class WorkerVerticleTest {
     assertThat(counterReportsClient.fetchListRequests.get())
         .as("... the fetch list was not loaded")
         .isZero();
-    assertThat(errorHandlingLoads.get())
-        .as("... the error handling settings are only needed for the fetch list")
-        .isZero();
+    assertThat(strategyRequests)
+        .as("... the strategy was provided once, for the run's endpoint")
+        .singleElement()
+        .isSameAs(WorkerVerticleITProviderLifecycle.CREATED_ENDPOINTS.getFirst());
     assertThat(usageDataProvidersClient.harvestingDateUpdates.get())
         .as("... a retry run doesn't update the last harvesting date")
         .isZero();
@@ -277,14 +236,10 @@ class WorkerVerticleTest {
         new CounterReportsClientStub(Future.succeededFuture(fetchList));
     final var workerVerticle =
         new WorkerVerticle(
-            tenant(
-                counterReportsClient,
-                usageDataProvidersClient,
-                loadErrorHandling(
-                    Future.succeededFuture(
-                        new ErrorHandling().withMaxFailedAttempts(MAX_FAILED_ATTEMPTS)))),
+            tenant(counterReportsClient, usageDataProvidersClient),
             usageDataProvider,
-            regularRun());
+            strategyProvider(),
+            regularRun(MAX_FAILED_ATTEMPTS));
 
     runToEnd(workerVerticle).finished().await();
 
@@ -293,6 +248,10 @@ class WorkerVerticleTest {
         .isEqualTo(1);
     assertThat(counterReportsClient.requestedMaxFailedAttempts.get())
         .isEqualTo(MAX_FAILED_ATTEMPTS);
+    assertThat(strategyRequests)
+        .as("... the strategy was provided once, for the run's endpoint")
+        .singleElement()
+        .isSameAs(WorkerVerticleITProviderLifecycle.CREATED_ENDPOINTS.getFirst());
     assertThat(WorkerVerticleITProviderLifecycle.FETCHED)
         .as("... the items of the fetch list were fetched")
         .containsExactlyElementsOf(fetchList);
@@ -303,35 +262,42 @@ class WorkerVerticleTest {
   }
 
   @Test
-  void testRunWithFetchItemBatchDoesNotNeedErrorHandling() {
-    final var item = new FetchItem("TR", "2025-01-01", "2025-01-31");
-    final var workerVerticle =
-        new WorkerVerticle(
-            tenant(
-                new CounterReportsClientStub(Future.succeededFuture(List.of())),
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(
-                    Future.failedFuture(new IllegalStateException(ERROR_HANDLING_FAILURE)))),
-            usageDataProvider,
-            new RunOptions(new FetchItemBatch(List.of(item), 0, DUE_AT), 1, Optional::empty));
+  void testRequiresAStrategyProvider() {
+    final var tenant =
+        tenant(
+            new CounterReportsClientStub(Future.succeededFuture(List.of())),
+            new UsageDataProvidersClientStub(false));
+    final var run = regularRun();
 
-    runToEnd(workerVerticle).finished().await();
-
-    assertThat(WorkerVerticleITProviderLifecycle.FETCHED)
-        .as("... the item was fetched although the error handling settings can't be loaded")
-        .containsExactly(item);
-    assertThat(WorkerVerticleITProviderLifecycle.CLOSED.get()).isEqualTo(1);
+    assertThatThrownBy(() -> new WorkerVerticle(tenant, usageDataProvider, null, run))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("strategyProvider must not be null");
   }
 
   @Test
   void testRunOptionsRequireInitialItems() {
-    assertThatThrownBy(() -> new RunOptions(null, 1, Optional::empty))
+    assertThatThrownBy(
+            () ->
+                new RunOptions(null, ErrorHandlingDefaults.MAX_FAILED_ATTEMPTS, 1, Optional::empty))
         .isInstanceOf(NullPointerException.class);
   }
 
   @Test
+  void testRunOptionsRequireAPositiveMaxFailedAttempts() {
+    assertThatThrownBy(() -> new RunOptions(FetchItemBatch.EMPTY, 0, 1, Optional::empty))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("maxFailedAttempts");
+  }
+
+  @Test
   void testRunOptionsRequireAPositiveInitialConcurrency() {
-    assertThatThrownBy(() -> new RunOptions(FetchItemBatch.EMPTY, 0, Optional::empty))
+    assertThatThrownBy(
+            () ->
+                new RunOptions(
+                    FetchItemBatch.EMPTY,
+                    ErrorHandlingDefaults.MAX_FAILED_ATTEMPTS,
+                    0,
+                    Optional::empty))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("initialConcurrency");
   }
@@ -359,9 +325,9 @@ class WorkerVerticleTest {
         new WorkerVerticle(
             tenant(
                 new CounterReportsClientStub(Future.succeededFuture(fetchList)),
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+                new UsageDataProvidersClientStub(false)),
             usageDataProvider,
+            strategyProvider(),
             regularRun());
 
     final var previousClock = ClockProvider.getClock();
@@ -400,11 +366,12 @@ class WorkerVerticleTest {
         new WorkerVerticle(
             tenant(
                 new CounterReportsClientStub(Future.succeededFuture(List.of())),
-                new UsageDataProvidersClientStub(false),
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+                new UsageDataProvidersClientStub(false)),
             usageDataProvider,
+            strategyProvider(),
             new RunOptions(
                 new FetchItemBatch(List.of(deferredFirst, deferredSecond, abortingItem), 1, DUE_AT),
+                ErrorHandlingDefaults.MAX_FAILED_ATTEMPTS,
                 1,
                 Optional::empty));
 
@@ -447,9 +414,9 @@ class WorkerVerticleTest {
     return new WorkerVerticle(
         tenant(
             new CounterReportsClientStub(Future.succeededFuture(List.of())),
-            new UsageDataProvidersClientStub(false),
-            loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+            new UsageDataProvidersClientStub(false)),
         usageDataProvider,
+        strategyProvider(),
         regularRun());
   }
 
@@ -459,9 +426,9 @@ class WorkerVerticleTest {
         new WorkerVerticle(
             tenant(
                 new CounterReportsClientStub(Future.succeededFuture(List.of())),
-                new UsageDataProvidersClientStub(true),
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+                new UsageDataProvidersClientStub(true)),
             usageDataProvider,
+            strategyProvider(),
             regularRun());
 
     assertThatThrownBy(deploy(workerVerticle)::await).hasMessage(START_FAILURE);
@@ -493,11 +460,9 @@ class WorkerVerticleTest {
         new CounterReportsClientStub(Future.succeededFuture(List.of()));
     final var workerVerticle =
         new WorkerVerticle(
-            tenant(
-                counterReportsClient,
-                usageDataProvidersClient,
-                loadErrorHandling(Future.succeededFuture(new ErrorHandling()))),
+            tenant(counterReportsClient, usageDataProvidersClient),
             usageDataProvider,
+            strategyProvider(),
             regularRun());
 
     assertThatThrownBy(deploy(workerVerticle)::await).hasMessageContaining(expectedMessage);
@@ -507,21 +472,33 @@ class WorkerVerticleTest {
     assertThat(WorkerVerticleITProviderLifecycle.CREATED.get()).isZero();
   }
 
-  /** Returns a loader that returns {@code result}. */
+  /** Returns the tenant's services, backed by the given clients. */
   private static TenantServices tenant(
       final ExtCounterReportsClient counterReportsClient,
-      final ExtUsageDataProvidersClient usageDataProvidersClient,
-      final ErrorHandlingLoader errorHandlingLoader) {
-    return new TenantServices(
-        "tenant", counterReportsClient, usageDataProvidersClient, errorHandlingLoader);
+      final ExtUsageDataProvidersClient usageDataProvidersClient) {
+    return new TenantServices("tenant", counterReportsClient, usageDataProvidersClient);
+  }
+
+  /**
+   * Provides the endpoint's own strategy or the default one, as a harvest does, and records each
+   * request in {@link #strategyRequests}.
+   */
+  private ErrorHandlingStrategyProvider strategyProvider() {
+    final var provider =
+        ErrorHandlingStrategyProvider.endpointOrDefault(
+            usageDataProvider, ErrorHandlingDefaults.counterExceptionOptions());
+    return endpoint -> {
+      strategyRequests.add(endpoint);
+      return provider.get(endpoint);
+    };
   }
 
   private static RunOptions regularRun() {
-    return new RunOptions(FetchItemBatch.EMPTY, 1, Optional::empty);
+    return regularRun(ErrorHandlingDefaults.MAX_FAILED_ATTEMPTS);
   }
 
-  private static ErrorHandlingLoader loadErrorHandling(final Future<ErrorHandling> result) {
-    return context -> result;
+  private static RunOptions regularRun(final int maxFailedAttempts) {
+    return new RunOptions(FetchItemBatch.EMPTY, maxFailedAttempts, 1, Optional::empty);
   }
 
   private Future<String> deploy(final WorkerVerticle workerVerticle) {

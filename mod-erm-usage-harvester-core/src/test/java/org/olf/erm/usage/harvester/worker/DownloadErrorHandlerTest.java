@@ -31,6 +31,7 @@ import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;
 import org.olf.erm.usage.harvester.endpoints.InvalidReportException;
 import org.olf.erm.usage.harvester.endpoints.ServiceEndpoint;
 import org.olf.erm.usage.harvester.endpoints.TooManyRequestsException;
+import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingDefaults;
 
 /**
  * Tests for the {@link DownloadErrorHandler} implementation. This currently only tests the {@link
@@ -62,7 +63,8 @@ class DownloadErrorHandlerTest {
   private static final FetchItem FETCH_ITEM_DR = new FetchItem("DR", "2025-01-01", "2025-03-31");
 
   private static final ErrorHandlingStrategy STRATEGY =
-      ErrorHandlingStrategy.create(USAGE_DATA_PROVIDER);
+      new DefaultErrorHandlingStrategy(
+          USAGE_DATA_PROVIDER, ErrorHandlingDefaults.counterExceptionOptions());
 
   private static final Instant NOW = Instant.parse("2025-02-01T10:00:00Z");
 

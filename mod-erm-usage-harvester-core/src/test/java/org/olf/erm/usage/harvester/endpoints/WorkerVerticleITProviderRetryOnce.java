@@ -4,6 +4,7 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -61,9 +62,11 @@ public class WorkerVerticleITProviderRetryOnce implements ServiceEndpointProvide
       }
 
       @Override
-      public ErrorHandlingStrategy getErrorHandlingStrategy(UsageDataProvider usageDataProvider) {
-        return (item, retryCount, t) ->
-            new RetryLater(List.of(item), retryCount + 1, DELAY, "Not ready");
+      public Optional<ErrorHandlingStrategy> getErrorHandlingStrategy(
+          UsageDataProvider usageDataProvider) {
+        return Optional.of(
+            (item, retryCount, t) ->
+                new RetryLater(List.of(item), retryCount + 1, DELAY, "Not ready"));
       }
 
       @Override

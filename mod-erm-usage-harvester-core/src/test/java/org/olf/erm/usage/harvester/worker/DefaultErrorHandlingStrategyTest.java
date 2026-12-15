@@ -1,4 +1,4 @@
-package org.olf.erm.usage.harvester.endpoints;
+package org.olf.erm.usage.harvester.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Named.named;
@@ -19,6 +19,13 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.olf.erm.usage.harvester.FetchItem;
+import org.olf.erm.usage.harvester.endpoints.CounterApiException;
+import org.olf.erm.usage.harvester.endpoints.ErrorHandlingResult;
+import org.olf.erm.usage.harvester.endpoints.ErrorHandlingStrategy;
+import org.olf.erm.usage.harvester.endpoints.InvalidReportException;
+import org.olf.erm.usage.harvester.endpoints.ServiceEndpointException;
+import org.olf.erm.usage.harvester.endpoints.TooManyRequestsException;
+import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingDefaults;
 
 /** Tests {@link DefaultErrorHandlingStrategy}. */
 class DefaultErrorHandlingStrategyTest {
@@ -32,7 +39,9 @@ class DefaultErrorHandlingStrategyTest {
 
   private static final FetchItem FETCH_ITEM_DR = new FetchItem("DR", "2025-01-01", "2025-03-31");
 
-  private final ErrorHandlingStrategy strategy = ErrorHandlingStrategy.create(USAGE_DATA_PROVIDER);
+  private final ErrorHandlingStrategy strategy =
+      new DefaultErrorHandlingStrategy(
+          USAGE_DATA_PROVIDER, ErrorHandlingDefaults.counterExceptionOptions());
 
   @Test
   void testTooManyRequestsReturnsThrottleWhileRetriesRemain() {

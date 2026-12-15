@@ -14,13 +14,31 @@ public class ErrorHandlingDefaultsTest {
   @Test
   public void testEveryOptionHasADefault() {
     assertThat(ErrorHandlingDefaults.get()).hasNoNullFieldsOrPropertiesExcept("id");
+    assertThat(ErrorHandlingDefaults.counterExceptionOptions()).hasNoNullFieldsOrProperties();
+  }
+
+  @Test
+  public void testCounterExceptionDefaults() {
+    var options = ErrorHandlingDefaults.counterExceptionOptions();
+    assertThat(options.getCode1000().getWaitMinutes()).isEqualTo(30);
+    assertThat(options.getCode1010().getWaitMinutes()).isEqualTo(30);
+    assertThat(options.getCode1011().getWaitMinutes()).isEqualTo(30);
+    assertThat(options.getCode1020().getNumberOfRequests()).isEqualTo(1);
+    assertThat(options.getCode1020().getTimeframeSeconds()).isEqualTo(1);
+    assertThat(ErrorHandlingDefaults.get().getCounterExceptionOptions())
+        .usingRecursiveComparison()
+        .isEqualTo(options);
   }
 
   @Test
   public void testGetReturnsNewInstance() {
-    ErrorHandlingDefaults.get().getCode1000().setWaitMinutes(1);
-    assertThat(ErrorHandlingDefaults.get().getCode1000().getWaitMinutes())
+    ErrorHandlingDefaults.get().getCounterExceptionOptions().getCode1000().setWaitMinutes(1);
+    assertThat(
+            ErrorHandlingDefaults.get().getCounterExceptionOptions().getCode1000().getWaitMinutes())
         .isEqualTo(ErrorHandlingDefaults.CODE_1000_WAIT_MINUTES);
+    ErrorHandlingDefaults.counterExceptionOptions().getCode1011().setWaitMinutes(1);
+    assertThat(ErrorHandlingDefaults.counterExceptionOptions().getCode1011().getWaitMinutes())
+        .isEqualTo(ErrorHandlingDefaults.CODE_1011_WAIT_MINUTES);
   }
 
   @Test

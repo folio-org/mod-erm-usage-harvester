@@ -7,7 +7,7 @@ import org.folio.okapi.common.XOkapiHeaders;
 import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.persist.PostgresClient;
 
-public class ErrorHandlingPgUtil {
+public final class ErrorHandlingPgUtil {
 
   private static final String TBL = "error_handling";
   private static final String UUID = "40dfa132-7ce4-4f34-a3b0-4ac36f28d888";

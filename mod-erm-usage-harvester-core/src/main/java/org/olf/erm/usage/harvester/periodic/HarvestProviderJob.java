@@ -2,6 +2,7 @@ package org.olf.erm.usage.harvester.periodic;
 
 import static io.vertx.core.ThreadingModel.WORKER;
 import static java.util.Objects.requireNonNull;
+import static org.olf.erm.usage.harvester.worker.WorkerVerticle.ErrorHandlingStrategyProvider;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.RunOptions;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.TenantServices;
 import static org.olf.erm.usage.harvester.worker.WorkerVerticle.WorkerStoppedException;
@@ -12,11 +13,13 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
+import org.folio.rest.jaxrs.model.ErrorHandling;
 import org.folio.rest.jaxrs.model.UsageDataProvider;
 import org.olf.erm.usage.harvester.WebClientProvider;
 import org.olf.erm.usage.harvester.client.ExtCounterReportsClientImpl;
 import org.olf.erm.usage.harvester.client.ExtUsageDataProvidersClientImpl;
 import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingPgUtil;
+import org.olf.erm.usage.harvester.errorhandling.ErrorHandlingResolver;
 import org.olf.erm.usage.harvester.worker.WorkerVerticle;
 import org.quartz.DisallowConcurrentExecution;
 import org.quartz.JobExecutionContext;
@@ -63,7 +66,7 @@ public class HarvestProviderJob extends AbstractHarvestJob {
     }
 
     try {
-      harvest(scheduler, vertx, okapiUrl, tenantId, providerId);
+      harvest(scheduler, vertxContext, vertx, okapiUrl, tenantId, providerId);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new JobExecutionException(e);
@@ -73,15 +76,16 @@ public class HarvestProviderJob extends AbstractHarvestJob {
   }
 
   /**
-   * Harvests one provider: fetches it, runs a {@link WorkerVerticle} and waits until the run is
-   * over. Blocks the calling (Quartz) thread. A retry run starts with the job's retry items instead
-   * of the provider's fetch list, a regular run first deletes the provider's waiting retry job.
-   * Items the run has deferred are scheduled for a retry once it is over, even if it failed; items
-   * deferred after a failure has aborted the run are dropped. Nothing is scheduled if the run was
-   * stopped.
+   * Harvests one provider: fetches it, resolves the error handling settings that apply to it, runs
+   * a {@link WorkerVerticle} and waits until the run is over. Blocks the calling (Quartz) thread. A
+   * retry run starts with the job's retry items instead of the provider's fetch list, a regular run
+   * first deletes the provider's waiting retry job. Items the run has deferred are scheduled for a
+   * retry once it is over, even if it failed; items deferred after a failure has aborted the run
+   * are dropped. Nothing is scheduled if the run was stopped.
    */
   private void harvest(
       final Scheduler scheduler,
+      final Context vertxContext,
       final Vertx vertx,
       final String okapiUrl,
       final String tenantId,
@@ -102,18 +106,28 @@ public class HarvestProviderJob extends AbstractHarvestJob {
             .toCompletionStage()
             .toCompletableFuture()
             .get();
+    // The settings that apply to this provider, with every option set
+    final ErrorHandling errorHandling =
+        ErrorHandlingResolver.resolve(
+            usageDataProvider,
+            ErrorHandlingPgUtil.get(vertxContext, tenantId)
+                .toCompletionStage()
+                .toCompletableFuture()
+                .get());
 
     // Create the Verticle and deploy it
     final var jobState = new JobStateMachine(scheduler, tenantId, providerId, isRetryRun());
     final var workerVerticle =
         new WorkerVerticle(
-            new TenantServices(
-                tenantId,
-                counterReportsClient,
-                usageDataProvidersClient,
-                ctx -> ErrorHandlingPgUtil.get(ctx, tenantId)),
+            new TenantServices(tenantId, counterReportsClient, usageDataProvidersClient),
             usageDataProvider,
-            new RunOptions(getInitialItems(), INITIAL_CONCURRENCY, jobState::stopReason));
+            ErrorHandlingStrategyProvider.endpointOrDefault(
+                usageDataProvider, errorHandling.getCounterExceptionOptions()),
+            new RunOptions(
+                getInitialItems(),
+                errorHandling.getMaxFailedAttempts(),
+                INITIAL_CONCURRENCY,
+                jobState::stopReason));
     final Future<String> deployedWorkerVerticle =
         vertx.deployVerticle(workerVerticle, new DeploymentOptions().setThreadingModel(WORKER));
 

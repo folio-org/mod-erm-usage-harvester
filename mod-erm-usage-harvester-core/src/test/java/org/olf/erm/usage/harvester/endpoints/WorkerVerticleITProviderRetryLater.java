@@ -4,6 +4,7 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -71,9 +72,9 @@ public class WorkerVerticleITProviderRetryLater implements ServiceEndpointProvid
       }
 
       @Override
-      public ErrorHandlingStrategy getErrorHandlingStrategy(UsageDataProvider provider) {
-        return (item, retryCount, t) ->
-            new RetryLater(List.of(item), retryCount + 1, DELAY, REASON);
+      public Optional<ErrorHandlingStrategy> getErrorHandlingStrategy(UsageDataProvider provider) {
+        return Optional.of(
+            (item, retryCount, t) -> new RetryLater(List.of(item), retryCount + 1, DELAY, REASON));
       }
 
       @Override

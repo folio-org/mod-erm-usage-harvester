@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "CounterExceptionOptions Schema",
+  "description": "Error handling options per COUNTER exception code. An option that is not set falls back to the next level",
+  "type": "object",
+  "javaType": "org.folio.rest.jaxrs.model.CounterExceptionOptions",
+  "properties": {
+    "code1000": {
+      "description": "1000 - Service Not Available",
+      "$ref": "waitOption.json"
+    },
+    "code1010": {
+      "description": "1010 - Service Busy",
+      "$ref": "waitOption.json"
+    },
+    "code1011": {
+      "description": "1011 - Report Queued for Processing",
+      "$ref": "waitOption.json"
+    },
+    "code1020": {
+      "description": "1020 - Client has made too many requests",
+      "$ref": "rateOption.json"
+    }
+  },
+  "additionalProperties": false
+}
